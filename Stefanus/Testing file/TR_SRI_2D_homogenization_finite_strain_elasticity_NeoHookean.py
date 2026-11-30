@@ -59,10 +59,6 @@ TR_INNER_TOL  = 1e-6        # 'cg' only. Martin --inner_tol: Steihaug CG relativ
 TR_INNER_TAU  = 0.25        # 'cg' only. Martin --inner_tau: adaptive delay of the energy-error estimate (min. delay 10)
 DIRECT_SOLVER = 'auto'      # 'direct' only: 'auto' (MUMPS if installed, else SciPy), 'scipy', 'mumps', 'cudss' (GPU
                             #   factorisation; the fields stay on the CPU)
-PREDICTOR     = 'solid'     # 'direct' only: start point of a load step. 'affine' = last u + the new macro F (the same
-                            #   increment everywhere, as before); 'solid' = the increment goes into the solid phases and
-                            #   the voids keep their F (cell average still = macro F): nearly closed voids are not
-                            #   inverted at the start of a step, so no step halving at large compression (Martin)
 CELLS         = (1, 2)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
 IMPERFECTION  = 1e-3         # Martin --imperfection, in pixel sizes (e.g. 1e-3); 0 = perfect cell
 # Device (as Martin --device) =========================================================================================
@@ -449,18 +445,6 @@ def set_F_identity():
         total_strain_field.s[d, d] = 1.0
 
 
-# SOLVER = 'direct': the Hessian as a sparse matrix instead of tr_hessp + Green (Martin, commit c41abc7)
-if SOLVER == 'direct':
-    assembly = sparse_assembly.SparseAssembly(discretization)   # element-by-element assembly of the Hessian
-    direct   = direct_solvers.symmetric_solver(DIRECT_SOLVER)
-    # no rigid translation: pin node 0 of a pixel deep inside a stiff inclusion. Pixel (0, 0) is a void centre: with a
-    # very soft void (TMC) the stiff skeleton could slide almost freely against a node pinned there (Martin)
-    from scipy.ndimage import distance_transform_edt
-    fix_px   = np.unravel_index(np.argmax(distance_transform_edt(np.asarray(phase_host) == 2)), phase_host.shape)
-    fixed    = np.ravel_multi_index(([0, 1], [0, 0], [fix_px[0]] * 2, [fix_px[1]] * 2), rhs_field.s.shape)
-    free     = np.setdiff1d(np.arange(assembly.nb_unknowns), fixed)                       # (small-strain probe)
-
-
 def linear_response(E_macro, h=1e-6):
     """d<P>/dE for the macro strain direction E_macro at F = I: the small-strain response of THIS discretization
     (element, integration, material), units of mu_m. Newton-converged solve at h E; leaves the fields at F = I."""
@@ -479,17 +463,9 @@ def linear_response(E_macro, h=1e-6):
         elif norm_r / norm_r0 < NEWTON_TOL:
             break
         displacement_increment_field.s.fill(0)
-        if SOLVER == 'direct':                      # sparse direct: tangent factorised once (it hardly changes)
-            if newton_it == 0:
-                direct.factorise(assembly.assemble(lambda dF: sri_dP(dF, sri_state))[free][:, free])
-            du = np.zeros(assembly.nb_unknowns)
-            du[free] = direct.solve(to_host(rhs_field.s).ravel()[free])
-            displacement_increment_field.s[...] = xp.asarray(du.reshape(displacement_increment_field.s.shape))
-            its.append(1)
-        else:
-            Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
-                                        hessp=K_fun, b=rhs_field, x=displacement_increment_field, prec=M_fun_Green,
-                                        rtol=1e-6, atol=0.0, maxiter=50000, callback=lambda it, fields: its.append(it))
+        Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
+                                    hessp=K_fun, b=rhs_field, x=displacement_increment_field, prec=M_fun_Green,
+                                    rtol=1e-6, atol=0.0, maxiter=50000, callback=lambda it, fields: its.append(it))
         discretization.apply_gradient_operator_mugrid(u_inxyz=displacement_increment_field,
                                                       grad_u_ijqxyz=strain_fluc_field)
         total_strain_field.s[...] += strain_fluc_field.s[...]
@@ -510,7 +486,7 @@ if NU_MODE == 'auto':
         E_unit[d, d] = 1.0
         C_dir[d], its_lin = linear_response(E_unit)
         if MPI.COMM_WORLD.rank == 0:
-            print(f'linear response for E_{d}{d} = 1: {its_lin} ' + ('CG its' if SOLVER == 'cg' else 'direct solves'))
+            print(f'linear response for E_{d}{d} = 1: {its_lin} CG its')
     NU_LAT, E_EFF_MPA = {}, {}
     for name, (kk, ll) in {'X': (0, 1), 'Y': (1, 0)}.items():
         NU_LAT[name]    = C_dir[kk][ll, ll] / C_dir[ll][ll, ll]       # = C[k,k,l,l] / C[l,l,l,l] of the small-strain script
@@ -733,6 +709,12 @@ def tr_precond_host(r_h):
     return to_host(tr_precond(xp.asarray(r_h)))
 
 
+# SOLVER = 'direct': the Hessian as a sparse matrix instead of tr_hessp + Green (Martin, commit c41abc7)
+if SOLVER == 'direct':
+    assembly = sparse_assembly.SparseAssembly(discretization)   # element-by-element assembly of the Hessian
+    direct   = direct_solvers.symmetric_solver(DIRECT_SOLVER)
+    fixed    = np.ravel_multi_index(([0, 1], [0, 0], [0, 0], [0, 0]), u_work.s.shape)   # node 0: no rigid translation
+
 
 def assemble_regularization():
     """R as a sparse matrix for the direct solver, element by element with the sparsity pattern of `assembly`"""
@@ -754,28 +736,6 @@ def assemble_regularization():
     return R
 
 R_sparse = assemble_regularization() if (SOLVER == 'direct' and USE_REG) else None   # constant: assembled once
-
-# start point of a load step with PREDICTOR = 'solid' (Martin) ==========================================================
-PRED_EPS = 1e-6                               # weight of the solids (x mu / mu_m) against 1 in the voids
-if SOLVER == 'direct' and PREDICTOR == 'solid':
-    c_pred = np.choose(np.asarray(phase_host).astype(int), [PRED_EPS * mu_matrix, 1.0, PRED_EPS * CONTRAST])  # [x, y]
-    pred_solver = direct_solvers.symmetric_solver(DIRECT_SOLVER)
-    pred_solver.factorise(assembly.assemble(lambda dF: dF * c_pred)[free][:, free])   # constant: factorised once
-    pred_cdF = discretization.get_displacement_gradient_sized_field(name='pred_cdF')
-    pred_rhs = discretization.get_unknown_size_field(name='pred_rhs')
-
-
-def solid_predictor(dF_mac):
-    """u increment du with dF_mac + grad du ~ 0 in the voids: min sum_q w_q c |dF_mac + grad du|^2 with c = 1 in the
-    voids and PRED_EPS mu / mu_m in the solids. The cell average of grad du is 0, so the cell average of F is still
-    the macro F: the solids take about dF_mac / (solid volume fraction)."""
-    pred_cdF.s[...] = xp.asarray(dF_mac)[:, :, None, None, None] * c_pred
-    discretization.fft.communicate_ghosts(pred_cdF)
-    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=pred_cdF, div_u_fnxyz=pred_rhs,
-                                                             apply_weights=True)
-    du = np.zeros(assembly.nb_unknowns)
-    du[free] = pred_solver.solve(-to_host(pred_rhs.s).ravel()[free])
-    return du
 
 def tr_hess(x):
     """Hessian of the energy in (u, f) as a sparse matrix: the u-u block assembled element by element from sri_dP,
@@ -801,15 +761,8 @@ while t_load < 1.0 - 1e-12:
     d_t = min(d_t, 1.0 - t_load)
     tr_F_macro[...] = np.eye(dim) + (t_load + d_t) * E_LOAD * load_pattern
     tr_state['hess_at'], tr_state['cg'] = None, 0
-    x_start = x_cur                           # PREDICTOR 'affine': last converged u with the new macro F
-    if SOLVER == 'direct' and PREDICTOR == 'solid':
-        dF_mac = d_t * E_LOAD * load_pattern
-        if LAT_UNKNOWN:
-            dF_mac[l, l] = 0.0                # the lateral stretch is an unknown: it starts at its last value
-        u_old, f_old = tr_split(x_cur)
-        x_start = tr_join(u_old + solid_predictor(dF_mac), f_old)
-    try:                                      # start point inverted?
-        tr_evaluate(xp.asarray(x_start))      # (then the solvers would see gradient 0 and report 'converged')
+    try:                                      # start point = last converged u with the new macro F: inverted?
+        tr_evaluate(xp.asarray(x_cur))        # (then the solvers would see gradient 0 and report 'converged')
     except RuntimeError as err:
         d_t *= 0.5
         if rank0:
@@ -828,7 +781,7 @@ while t_load < 1.0 - 1e-12:
         sum_CG_its += tr_state['cg']
         solver_info = f'CG its {tr_state["cg"]}'
     else:
-        res = solvers_nonlinear.trust_region_exact(tr_fun, x_start, tr_hess, gtol=GTOL_ABS, maxiter=TR_MAXITER,
+        res = solvers_nonlinear.trust_region_exact(tr_fun, x_cur, tr_hess, gtol=GTOL_ABS, maxiter=TR_MAXITER,
                                                    delta0=TR_DELTA0, delta_max=TR_DELTA_MAX, fixed=fixed,
                                                    solver=direct, disp=rank0)
         sum_CG_its += res.nfactorisations    # (direct solver: factorisations instead of CG iterations)

@@ -5,7 +5,7 @@
 #     GPU:  sbatch -p h200 --gres=gpu:1 nemo_build_env.sh      (or -p l40s)
 #     CPU:  sbatch -p cpu  nemo_build_env.sh                   (direct solver, MPI CG)
 # Result: $HOME/venvs/muffto-<partition> with numpy, scipy, matplotlib, jax (CPU), mpi4py (cluster OpenMPI),
-#         muGrid 1.6.1 + Q2 GPU fix (MPI, + CUDA on GPU partitions), CuPy (GPU partitions), NuMPI feat/tr_precond, muFFTTO (editable)
+#         muGrid 1.6.1 (MPI, + CUDA on GPU partitions), CuPy (GPU partitions), NuMPI feat/tr_precond, muFFTTO (editable)
 #SBATCH --job-name=build_muffto
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -56,16 +56,8 @@ if [ -n "$CUDA_ARCH" ]; then
     GPU_DEFS="-Ccmake.define.MUGRID_ENABLE_CUDA=ON -Ccmake.define.CMAKE_CUDA_ARCHITECTURES=$CUDA_ARCH"
 fi
 
-# 4. muGrid 1.6.1 from source (MPI; CUDA for the GPU of this partition) + the GPU fix for several nodes per pixel:
-#    in 1.6.1 the GPU operators of biquadratic (Q2) elements are wrong (B u, B^T W P off by O(1) -> Green NaN).
-#    The fix is muGrid PR #267 (https://github.com/muSpectre/muGrid/pull/267), 2 lines; once a muGrid release
-#    contains it, go back to 'pip install --no-binary muGrid muGrid==<that version>'.
-SRC=$VENV/src/muGrid
-rm -rf "$SRC"
-git clone --quiet --branch 1.6.1 https://github.com/muSpectre/muGrid.git "$SRC"
-git -C "$SRC" fetch --quiet origin pull/267/head
-git -C "$SRC" cherry-pick -n 0a5ba343             # only the fix commit, applied without committing
-CC=mpicc CXX=mpicxx pip install -v --no-deps --no-cache-dir "$SRC" $GPU_DEFS \
+# 4. muGrid 1.6.1 from source (MPI; CUDA for the GPU of this partition)
+CC=mpicc CXX=mpicxx pip install -v --no-deps --no-cache-dir --no-binary muGrid muGrid==1.6.1 $GPU_DEFS \
     > "$VENV/mugrid_build.log" 2>&1 || { tail -40 "$VENV/mugrid_build.log"; exit 1; }
 
 # 5. NuMPI with the preconditioned trust region, and muFFTTO (editable: a git pull updates it)
@@ -84,19 +76,5 @@ if muGrid.has_cuda:
     import cupy
     print('muGrid CUDA', muGrid.has_cuda, '| GPU visible', muGrid.is_gpu_available())
     print('CuPy sees', cupy.cuda.runtime.getDeviceCount(), 'GPU(s):', cupy.cuda.runtime.getDeviceCount() > 0)
-    import numpy as np
-    def q2_gradient(dev):   # B u for biquadratic (Q2) elements on the CPU or the GPU, same random u
-        d = domain.Discretization(cell=domain.PeriodicUnitCell(domain_size=[1.0, 0.8], problem_type='elasticity'),
-                                  nb_of_pixels_global=(16, 12), discretization_type='finite_element',
-                                  element_type='biquadratic_rectangle', **({'device': 'gpu'} if dev == 'gpu' else {}))
-        u, g = d.get_unknown_size_field(name='u'), d.get_displacement_gradient_sized_field(name='g')
-        xp = cupy if dev == 'gpu' else np
-        u.s[...] = xp.asarray(np.random.default_rng(0).standard_normal(u.s.shape))
-        d.fft.communicate_ghosts(u)
-        d.apply_gradient_operator_mugrid(u_inxyz=u, grad_u_ijqxyz=g)
-        return cupy.asnumpy(g.s) if dev == 'gpu' else np.array(g.s)
-    g_cpu, g_gpu = q2_gradient('cpu'), q2_gradient('gpu')
-    print('Q2 gradient GPU = CPU (False: muGrid without the fix of step 4):',
-          bool(np.abs(g_gpu - g_cpu).max() < 1e-12 * np.abs(g_cpu).max()))
 PY
 echo "== done $P $(date -Is): venv $VENV"
