@@ -445,6 +445,14 @@ def set_F_identity():
         total_strain_field.s[d, d] = 1.0
 
 
+# SOLVER = 'direct': the Hessian as a sparse matrix instead of tr_hessp + Green (Martin, commit c41abc7)
+if SOLVER == 'direct':
+    assembly = sparse_assembly.SparseAssembly(discretization)   # element-by-element assembly of the Hessian
+    direct   = direct_solvers.symmetric_solver(DIRECT_SOLVER)
+    fixed    = np.ravel_multi_index(([0, 1], [0, 0], [0, 0], [0, 0]), rhs_field.s.shape)   # node 0: no rigid translation
+    free     = np.setdiff1d(np.arange(assembly.nb_unknowns), fixed)                       # (small-strain probe)
+
+
 def linear_response(E_macro, h=1e-6):
     """d<P>/dE for the macro strain direction E_macro at F = I: the small-strain response of THIS discretization
     (element, integration, material), units of mu_m. Newton-converged solve at h E; leaves the fields at F = I."""
@@ -463,9 +471,17 @@ def linear_response(E_macro, h=1e-6):
         elif norm_r / norm_r0 < NEWTON_TOL:
             break
         displacement_increment_field.s.fill(0)
-        Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
-                                    hessp=K_fun, b=rhs_field, x=displacement_increment_field, prec=M_fun_Green,
-                                    rtol=1e-6, atol=0.0, maxiter=50000, callback=lambda it, fields: its.append(it))
+        if SOLVER == 'direct':                      # sparse direct: tangent factorised once (it hardly changes)
+            if newton_it == 0:
+                direct.factorise(assembly.assemble(lambda dF: sri_dP(dF, sri_state))[free][:, free])
+            du = np.zeros(assembly.nb_unknowns)
+            du[free] = direct.solve(to_host(rhs_field.s).ravel()[free])
+            displacement_increment_field.s[...] = xp.asarray(du.reshape(displacement_increment_field.s.shape))
+            its.append(1)
+        else:
+            Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
+                                        hessp=K_fun, b=rhs_field, x=displacement_increment_field, prec=M_fun_Green,
+                                        rtol=1e-6, atol=0.0, maxiter=50000, callback=lambda it, fields: its.append(it))
         discretization.apply_gradient_operator_mugrid(u_inxyz=displacement_increment_field,
                                                       grad_u_ijqxyz=strain_fluc_field)
         total_strain_field.s[...] += strain_fluc_field.s[...]
@@ -486,7 +502,7 @@ if NU_MODE == 'auto':
         E_unit[d, d] = 1.0
         C_dir[d], its_lin = linear_response(E_unit)
         if MPI.COMM_WORLD.rank == 0:
-            print(f'linear response for E_{d}{d} = 1: {its_lin} CG its')
+            print(f'linear response for E_{d}{d} = 1: {its_lin} ' + ('CG its' if SOLVER == 'cg' else 'direct solves'))
     NU_LAT, E_EFF_MPA = {}, {}
     for name, (kk, ll) in {'X': (0, 1), 'Y': (1, 0)}.items():
         NU_LAT[name]    = C_dir[kk][ll, ll] / C_dir[ll][ll, ll]       # = C[k,k,l,l] / C[l,l,l,l] of the small-strain script
@@ -708,12 +724,6 @@ def tr_hessp_host(x_h, v_h):
 def tr_precond_host(r_h):
     return to_host(tr_precond(xp.asarray(r_h)))
 
-
-# SOLVER = 'direct': the Hessian as a sparse matrix instead of tr_hessp + Green (Martin, commit c41abc7)
-if SOLVER == 'direct':
-    assembly = sparse_assembly.SparseAssembly(discretization)   # element-by-element assembly of the Hessian
-    direct   = direct_solvers.symmetric_solver(DIRECT_SOLVER)
-    fixed    = np.ravel_multi_index(([0, 1], [0, 0], [0, 0], [0, 0]), u_work.s.shape)   # node 0: no rigid translation
 
 
 def assemble_regularization():
