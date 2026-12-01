@@ -18,13 +18,13 @@ from muFFTTO import visualization_utils
 from muFFTTO import direct_solvers, solvers_nonlinear, sparse_assembly
 
 # Numerical settings ============================
-NX = 64                     # Arbitrary number of pixels (default of -n; NY follows from the cell)
-N_inc = 100                  # number of load steps (nominal; a failed trust-region solve halves the step)
+NX = 32                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
+N_inc = 10                  # number of load steps (nominal; a failed trust-region solve halves the step)
 NEWTON_TOL = 5e-7           # only for the small-strain probe of NU_LAT / E_eff below (|r| / |r0| of its Newton solve)
 E_LOAD = 1                  # scales the total macro load below (finite strain: response is NOT linear in E_LOAD)
-plot_load_cases = True     # plot the deformed cell after every load step
+plot_load_cases = False     # plot the deformed cell after every load step
 plot_fig4 = True           # plot nominal stress vs nominal strain at the end (comparison with paper Fig. 4)
-MATERIAL = 'paper'     # 'paper' = Li & Rudykh (2019): contrast 1000, Lambda/mu 1000
+MATERIAL = 'simplified'     # 'paper' = Li & Rudykh (2019): contrast 1000, Lambda/mu 1000
                             # 'simplified' = contrast 10, Lambda/mu 100 (Martin's report: -3.5 % before buckling,
                             #               <= 1 % after, at 128 px; much cheaper CG). NOT the paper's material!
 INTEGRATION = 'full'        # 'sri'  = selective reduced integration (Martin --sri): mu part at the 4 Gauss points,
@@ -34,7 +34,7 @@ INTEGRATION = 'full'        # 'sri'  = selective reduced integration (Martin --s
 SRI_TANGENT = 'exact'       # 'exact' = consistent tangent (Martin, lines 258-263); indefinite under compression, which
                             #           the trust region handles (Steihaug CG stops at negative curvature)
                             # 'spd'   = without the initial-stress part of the lam term (same solution, other path)
-VOID        = 'tmc'        # 'hole' = true hole: mu = lam = 0 and F = I inside (as Martin and the paper)
+VOID        = 'hole'       # 'hole' = true hole: mu = lam = 0 and F = I inside (as Martin and the paper)
                             # 'soft' = stand-in mu = 1e-3 mu_m, lam = 0 (SOLVER = 'direct' needs stiffness everywhere:
                             #          with 'hole' it switches to 'soft' automatically)
                             # 'tmc'  = third-medium contact: the voids are a soft compressible neo-Hookean (TM_* below)
@@ -43,10 +43,12 @@ VOID        = 'tmc'        # 'hole' = true hole: mu = lam = 0 and F = I inside (
 TM_MU         = 1e-6        # 'tmc': shear modulus of the third medium / mu_m (Frederiksen: gamma_0 = 1e-7 ... 1e-6)
 TM_LAM_OVER_MU = 1.5        # 'tmc': lambda / mu of the third medium (1.5: nu = 0.3, Martin --tm_lam_over_mu)
 REG_ALPHA     = 1e-6        # 'tmc': regularization k_r = alpha L^2 mu_m (Frederiksen Table 3: alpha = 1e-6)
+REG_MODULUS   = 'mu'        # 'tmc': modulus in k_r = alpha L^2 (...): 'mu' = mu_m (as before); 'K' = 3D bulk modulus of
+                            #   the matrix lam + 2 mu / 3 (Frederiksen Eq. 3: k_r = alpha L^2 K, ~1000 x stronger)
 LATERAL     = 'exact'       # 'exact'  = F_ll is an unknown of the energy minimization -> <P_ll> = 0 (as Martin)
                             # 'simple' = F_ll = 1 + NU_LAT eps prescribed (lateral stress up to ~1.6 % of axial)
 # Trust-region Newton: which solver for the subproblems ===============================================================
-SOLVER        = 'direct'    # 'direct' = sparse direct solver, each subproblem solved exactly (Martin, commit c41abc7):
+SOLVER        = 'cg'        # 'direct' = sparse direct solver, each subproblem solved exactly (Martin, commit c41abc7):
                             #            few iterations, prints the negative eigenvalues (buckling); serial CPU only
                             # 'cg'     = Newton-CG with the Green preconditioner (NuMPI branch feat/tr_precond):
                             #            MPI and GPU (--device gpu), for large grids. Command line: --solver cg
@@ -59,7 +61,18 @@ TR_INNER_TOL  = 1e-6        # 'cg' only. Martin --inner_tol: Steihaug CG relativ
 TR_INNER_TAU  = 0.25        # 'cg' only. Martin --inner_tau: adaptive delay of the energy-error estimate (min. delay 10)
 DIRECT_SOLVER = 'auto'      # 'direct' only: 'auto' (MUMPS if installed, else SciPy), 'scipy', 'mumps', 'cudss' (GPU
                             #   factorisation; the fields stay on the CPU)
-CELLS         = (1, 2)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
+PREDICTOR     = 'default'   # start point of a load step. 'affine' = last u + the new macro F (the same increment
+                            #   everywhere, as before); 'solid' = the increment goes into the solid phases and the voids
+                            #   keep their F (cell average still = macro F): nearly closed voids are not inverted at the
+                            #   start of a step, so no step halving at large compression (Martin); 'auto' = 'affine', and
+                            #   'solid' only where the affine start point inverts an element (CG: 'solid' in every step
+                            #   costs 3-10 x more CG iterations before contact); 'default' = 'solid' for 'direct', 'auto'
+                            #   for 'cg'
+PRED_EPS      = 1e-6        # 'solid' predictor: weight of the solids (x mu / mu_m) against 1 in the voids
+PRED_TOL      = 1e-4        # 'solid' predictor with 'cg': relative CG tolerance of its solve (only a start point)
+PRED_MAXITER  = 5000        # 'solid' predictor with 'cg': CG iterations at most (then the last iterate is used)
+MIN_STEP_DIV  = 64          # the run stops when a halved load step falls below (1 / N_inc) / MIN_STEP_DIV
+CELLS         = (1, 1)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
 IMPERFECTION  = 1e-3         # Martin --imperfection, in pixel sizes (e.g. 1e-3); 0 = perfect cell
 # Device (as Martin --device) =========================================================================================
 DEVICE        = 'cpu'       # 'cpu' = numpy (as before) | 'gpu' = CuPy, needs muGrid built with CUDA, CuPy and a muFFTTO
@@ -67,7 +80,7 @@ DEVICE        = 'cpu'       # 'cpu' = numpy (as before) | 'gpu' = CuPy, needs mu
                             #   --device gpu
 # Load case: Li & Rudykh (2019) Fig. 4 = uniaxial COMPRESSION, lateral side free =============
 LOAD_MODE = 'fig4'                              # 'fig4' = uniaxial compression below, 'manual' = your own load_pattern
-LOAD_DIRECTION = 'X'                            # 'X' = Fig. 4(a), 'Y' = Fig. 4(b)
+LOAD_DIRECTION = 'Y'                            # 'X' = Fig. 4(a), 'Y' = Fig. 4(b)
 EPS_MAX = {'X': 0.35, 'Y': 0.030}              # final nominal strain = critical strains eps_cr (paper Sec. 3; Martin's
                                                 # docstring) = Martin's --eps_max (also sets gtol via d_eps)
 Y_MAX_MPA = {'X': 0.015, 'Y': 0.020}            # y-axis top of the Fig. 4 plot [MPa] (same in the small-strain script)
@@ -86,6 +99,7 @@ EPS_CR       = {'X': 0.016, 'Y': 0.026}         # critical strains of the infini
 PAPER_CURVES = ('experiment', 'periodic')       # digitised curves to plot: 'experiment', 'periodic', 'finite size'
 PAPER_CSV    = 'paper_fig4_compositeA_digitised.csv'   # in exp_data/ next to this script (digitised from the PDF)
 PLOT_PAPER_SLOPES = False                       # also plot the initial-slope lines of PAPER_SLOPE_MPA
+RUN_TAG      = ''                               # extra text appended to the output folder names ('' = none)
 # ====================================================================================================================================================
 problem_type        = 'elasticity'
 discretization_type = 'finite_element'
@@ -93,35 +107,100 @@ element_type        = 'biquadratic_rectangle' #bilinear_rectangle
 formulation         = 'finite_strain'
 preconditioner_type = 'Green'
 # ============================================================================
-# argument parsing
+# argument parsing: every setting above can be changed on the command line; the default of each option is the value
+# at the top of this script. "python TR_SRI_....py --help" lists all options with their defaults.
 # ============================================================================
+def cells_type(s):
+    """'1x2' -> (1, 2)"""
+    try:
+        cells = tuple(int(c) for c in s.lower().split('x'))
+        if len(cells) != 2 or min(cells) < 1:
+            raise ValueError
+        return cells
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected e.g. 1x1 or 1x2, got '{s}'")
+
+
 parser = argparse.ArgumentParser(
-    prog='exp_finite_strain_2D_NeoHookean.py',
-    description='Solve finite strain NeoHookean elasticity in 2D'
+    prog='TR_SRI_2D_homogenization_finite_strain_elasticity_NeoHookean.py',
+    description='Finite strain NeoHookean homogenization in 2D (Li & Rudykh 2019, Composite A, Fig. 4)',
+    formatter_class=argparse.ArgumentDefaultsHelpFormatter
 )
-parser.add_argument('-n',   '--nb_pixel',       default=str(NX))
-parser.add_argument('-inc', '--nb_increments',  default=str(N_inc))
+parser.add_argument('-n',   '--nb_pixel',       default=str(NX),    help='pixels in x per cell (NY follows from the cell)')
+parser.add_argument('-inc', '--nb_increments',  default=str(N_inc), help='number of load steps (nominal)')
 parser.add_argument(
     '--save_per_it',
     action='store_false',
     help='by default the fields of every converged load step are saved; this flag switches it off'
 )
-parser.add_argument('--device', choices=['cpu', 'gpu'], default=DEVICE,
-                    help="where the fields live: 'cpu' (numpy) or 'gpu' (CuPy, only with --solver cg)")
-parser.add_argument('--solver', choices=['direct', 'cg'], default=SOLVER,
-                    help="'direct' (sparse direct, serial CPU) or 'cg' (Newton-CG with Green, MPI / GPU)")
-parser.add_argument('--void', choices=['hole', 'soft', 'tmc'], default=VOID,
-                    help="'hole' (true hole), 'soft' (mu = 1e-3 mu_m) or 'tmc' (third-medium contact, HuHu-LuLu)")
+parser.add_argument('--eps_max', type=float, default=None,
+                    help='final nominal strain in the loaded direction (None: EPS_MAX at the top)')
+parser.add_argument('--y_max', type=float, default=None,
+                    help='top of the Fig. 4 y-axis in MPa (None: Y_MAX_MPA at the top)')
+SETTINGS = [   # (option, variable at the top, type or list of choices, help); bool: --option / --no-option
+    # model
+    ('--material',          'MATERIAL',          ['paper', 'simplified'],   'material set'),
+    ('--integration',       'INTEGRATION',       ['full', 'sri'],           'full or selective reduced integration'),
+    ('--sri_tangent',       'SRI_TANGENT',       ['exact', 'spd'],          'tangent of the volumetric part'),
+    ('--void',              'VOID',              ['hole', 'soft', 'tmc'],   "void model ('tmc': third-medium contact)"),
+    ('--tm_mu',             'TM_MU',             float,                     "'tmc': third-medium shear modulus / mu_m"),
+    ('--tm_lam_over_mu',    'TM_LAM_OVER_MU',    float,                     "'tmc': lambda / mu of the third medium"),
+    ('--reg_alpha',         'REG_ALPHA',         float,                     "'tmc': alpha in k_r = alpha L^2 (modulus)"),
+    ('--reg_modulus',       'REG_MODULUS',       ['mu', 'K'],               "'tmc': modulus in k_r (mu_m or bulk K)"),
+    ('--lateral',           'LATERAL',           ['exact', 'simple'],       "lateral side free ('exact') or prescribed nu"),
+    # solver
+    ('--solver',            'SOLVER',            ['direct', 'cg'],          "'direct' (serial CPU) or 'cg' (MPI / GPU)"),
+    ('--device',            'DEVICE',            ['cpu', 'gpu'],            "'gpu' only with --solver cg"),
+    ('--direct_solver',     'DIRECT_SOLVER',     ['auto', 'scipy', 'mumps', 'cudss'], "'direct' only: backend"),
+    ('--predictor',         'PREDICTOR',         ['default', 'solid', 'auto', 'affine'],
+                                                                            'start point of a load step'),
+    ('--pred_eps',          'PRED_EPS',          float,                     "'solid' predictor: weight of the solids"),
+    ('--pred_tol',          'PRED_TOL',          float,                     "'solid' predictor, 'cg': CG tolerance"),
+    ('--pred_maxiter',      'PRED_MAXITER',      int,                       "'solid' predictor, 'cg': CG iterations at most"),
+    ('--gtol',              'GTOL',              float,                     'gradient tolerance (x mu_m h d_eps)'),
+    ('--delta0',            'TR_DELTA0',         float,                     'initial trust-region radius'),
+    ('--delta_max',         'TR_DELTA_MAX',      float,                     'largest trust-region radius'),
+    ('--tr_maxiter',        'TR_MAXITER',        int,                       'trust-region iterations per load step'),
+    ('--inner_tol',         'TR_INNER_TOL',      float,                     "'cg' only: Steihaug CG energy-error tolerance"),
+    ('--inner_tau',         'TR_INNER_TAU',      float,                     "'cg' only: delay of the energy-error estimate"),
+    ('--min_step_div',      'MIN_STEP_DIV',      int,                       'stop below a load step of (1 / inc) / this'),
+    ('--newton_tol',        'NEWTON_TOL',        float,                     'small-strain probe: Newton tolerance'),
+    ('--nu_mode',           'NU_MODE',           ['auto', 'table'],         'small-strain probe: computed or from the table'),
+    # geometry and load
+    ('--cells',             'CELLS',             cells_type,                "'1x1' primitive cell, '1x2' supercell"),
+    ('--imperfection',      'IMPERFECTION',      float,                     'imperfection in pixel sizes (0 = perfect)'),
+    ('--load_mode',         'LOAD_MODE',         ['fig4', 'manual'],        "'fig4' uniaxial compression or 'manual'"),
+    ('--direction',         'LOAD_DIRECTION',    ['X', 'Y'],                "'X' = Fig. 4(a), 'Y' = Fig. 4(b)"),
+    ('--e_load',            'E_LOAD',            float,                     'scales the total macro load'),
+    # output
+    ('--plot_load_cases',   'plot_load_cases',   bool,                      'deformed cell after every step (serial CPU)'),
+    ('--plot_fig4',         'plot_fig4',         bool,                      'Fig. 4 stress-strain plot at the end'),
+    ('--plot_paper_slopes', 'PLOT_PAPER_SLOPES', bool,                      'also plot the paper initial slopes'),
+    ('--tag',               'RUN_TAG',           str,                       'extra text appended to the output folder names'),
+]
+for flag_, name_, kind_, help_ in SETTINGS:
+    if kind_ is bool:
+        parser.add_argument(flag_, dest=name_, action=argparse.BooleanOptionalAction, default=globals()[name_],
+                            help=help_)
+    elif isinstance(kind_, list):
+        parser.add_argument(flag_, dest=name_, choices=kind_, default=globals()[name_], help=help_)
+    else:
+        parser.add_argument(flag_, dest=name_, type=kind_, default=globals()[name_], help=help_)
 
 
 script_name = os.path.splitext(os.path.basename(__file__))[0]
 args        = parser.parse_args()
+for _, name_, _, _ in SETTINGS:               # command line -> the settings at the top (unchanged if not given)
+    globals()[name_] = getattr(args, name_)
 nnn         = int(args.nb_pixel)
 ninc        = int(args.nb_increments)
 save_per_it =  args.save_per_it
-DEVICE      = args.device
-SOLVER      = args.solver
-VOID        = args.void
+if PREDICTOR == 'default':                    # Martin's 'solid' for the direct solver, 'auto' for CG
+    PREDICTOR = 'solid' if SOLVER == 'direct' else 'auto'
+if args.eps_max is not None:
+    EPS_MAX[LOAD_DIRECTION] = args.eps_max
+if args.y_max is not None:
+    Y_MAX_MPA[LOAD_DIRECTION] = args.y_max
 if SOLVER == 'direct':
     if DEVICE == 'gpu' or MPI.COMM_WORLD.size > 1:
         raise RuntimeError("--solver direct: serial on the CPU only (no mpirun, no --device gpu); "
@@ -217,7 +296,8 @@ discretization = domain.Discretization(cell=my_cell,
 file_folder_path   = os.path.dirname(os.path.realpath(__file__))
 run_tag            = ('' if tuple(CELLS) == (1, 1) else f'_cells{CELLS[0]}x{CELLS[1]}') + \
                      ('' if IMPERFECTION == 0 else f'_imp{IMPERFECTION:g}') + ('_gpu' if DEVICE == 'gpu' else '') + \
-                     (f'_TM{TM_MU:g}_a{REG_ALPHA:g}' if VOID == 'tmc' else '')
+                     (f'_TM{TM_MU:g}_a{REG_ALPHA:g}' if VOID == 'tmc' else '') + \
+                     ('_kK' if VOID == 'tmc' and REG_MODULUS == 'K' else '') + (f'_{RUN_TAG}' if RUN_TAG else '')
 solver_tag         = preconditioner_type if SOLVER == 'cg' else 'direct'     # folder: ..._Green_... or ..._direct_...
 data_folder_path   = (file_folder_path + '/exp_data/' + script_name + '/'
                       + f'Nx={number_of_pixels[0]}Ny={number_of_pixels[1]}_{solver_tag}_{LOAD_DIRECTION}_{MATERIAL}_{INTEGRATION}{run_tag}/')
@@ -227,6 +307,11 @@ figure_folder_path = (file_folder_path + '/figures/' + script_name + '/'
 if discretization.communicator.rank == 0:
     os.makedirs(data_folder_path,   exist_ok=True)
     os.makedirs(figure_folder_path, exist_ok=True)
+    import json                                 # every run folder records its full settings and the command line
+    with open(data_folder_path + 'run_settings.json', 'w') as fh_:
+        json.dump({'command': ' '.join(sys.argv), 'nb_pixel': nnn, 'nb_increments': ninc,
+                   'EPS_MAX': EPS_MAX.get(LOAD_DIRECTION), 'MPI processes': MPI.COMM_WORLD.size,
+                   **{name_: globals()[name_] for _, name_, _, _ in SETTINGS}}, fh_, indent=1, default=str)
 MPI.COMM_WORLD.Barrier()  # MPI: the other ranks write into these folders (save_npy)
 
 # ============================================================================
@@ -445,6 +530,18 @@ def set_F_identity():
         total_strain_field.s[d, d] = 1.0
 
 
+# SOLVER = 'direct': the Hessian as a sparse matrix instead of tr_hessp + Green (Martin, commit c41abc7)
+if SOLVER == 'direct':
+    assembly = sparse_assembly.SparseAssembly(discretization)   # element-by-element assembly of the Hessian
+    direct   = direct_solvers.symmetric_solver(DIRECT_SOLVER)
+    # no rigid translation: pin node 0 of a pixel deep inside a stiff inclusion. Pixel (0, 0) is a void centre: with a
+    # very soft void (TMC) the stiff skeleton could slide almost freely against a node pinned there (Martin)
+    from scipy.ndimage import distance_transform_edt
+    fix_px   = np.unravel_index(np.argmax(distance_transform_edt(np.asarray(phase_host) == 2)), phase_host.shape)
+    fixed    = np.ravel_multi_index(([0, 1], [0, 0], [fix_px[0]] * 2, [fix_px[1]] * 2), rhs_field.s.shape)
+    free     = np.setdiff1d(np.arange(assembly.nb_unknowns), fixed)                       # (small-strain probe)
+
+
 def linear_response(E_macro, h=1e-6):
     """d<P>/dE for the macro strain direction E_macro at F = I: the small-strain response of THIS discretization
     (element, integration, material), units of mu_m. Newton-converged solve at h E; leaves the fields at F = I."""
@@ -463,9 +560,17 @@ def linear_response(E_macro, h=1e-6):
         elif norm_r / norm_r0 < NEWTON_TOL:
             break
         displacement_increment_field.s.fill(0)
-        Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
-                                    hessp=K_fun, b=rhs_field, x=displacement_increment_field, prec=M_fun_Green,
-                                    rtol=1e-6, atol=0.0, maxiter=50000, callback=lambda it, fields: its.append(it))
+        if SOLVER == 'direct':                      # sparse direct: tangent factorised once (it hardly changes)
+            if newton_it == 0:
+                direct.factorise(assembly.assemble(lambda dF: sri_dP(dF, sri_state))[free][:, free])
+            du = np.zeros(assembly.nb_unknowns)
+            du[free] = direct.solve(to_host(rhs_field.s).ravel()[free])
+            displacement_increment_field.s[...] = xp.asarray(du.reshape(displacement_increment_field.s.shape))
+            its.append(1)
+        else:
+            Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
+                                        hessp=K_fun, b=rhs_field, x=displacement_increment_field, prec=M_fun_Green,
+                                        rtol=1e-6, atol=0.0, maxiter=50000, callback=lambda it, fields: its.append(it))
         discretization.apply_gradient_operator_mugrid(u_inxyz=displacement_increment_field,
                                                       grad_u_ijqxyz=strain_fluc_field)
         total_strain_field.s[...] += strain_fluc_field.s[...]
@@ -486,7 +591,7 @@ if NU_MODE == 'auto':
         E_unit[d, d] = 1.0
         C_dir[d], its_lin = linear_response(E_unit)
         if MPI.COMM_WORLD.rank == 0:
-            print(f'linear response for E_{d}{d} = 1: {its_lin} CG its')
+            print(f'linear response for E_{d}{d} = 1: {its_lin} ' + ('CG its' if SOLVER == 'cg' else 'direct solves'))
     NU_LAT, E_EFF_MPA = {}, {}
     for name, (kk, ll) in {'X': (0, 1), 'Y': (1, 0)}.items():
         NU_LAT[name]    = C_dir[kk][ll, ll] / C_dir[ll][ll, ll]       # = C[k,k,l,l] / C[l,l,l,l] of the small-strain script
@@ -583,7 +688,7 @@ tr_state    = {'hess_at': None, 'F_macro': np.eye(dim), 'cg': 0}   # hess_at: x 
 # third-medium regularization R = k_r (H^T W H - L^T W L / dim) in the voids only (HuHu-LuLu, Frederiksen et al. 2025)
 USE_REG = VOID == 'tmc'
 if USE_REG:
-    k_r     = REG_ALPHA * cell_size[0] ** 2 * mu_matrix
+    k_r     = REG_ALPHA * cell_size[0] ** 2 * ((lam_matrix + 2.0 * mu_matrix / 3.0) if REG_MODULUS == 'K' else mu_matrix)
     hess_u  = discretization.get_displacement_hessian_size_field(name='reg_hess_u')
     HtH     = discretization.get_unknown_size_field(name='reg_HtH')
     lap_u   = discretization.get_displacement_laplacian_at_quad_field(name='reg_lap_u')
@@ -709,12 +814,6 @@ def tr_precond_host(r_h):
     return to_host(tr_precond(xp.asarray(r_h)))
 
 
-# SOLVER = 'direct': the Hessian as a sparse matrix instead of tr_hessp + Green (Martin, commit c41abc7)
-if SOLVER == 'direct':
-    assembly = sparse_assembly.SparseAssembly(discretization)   # element-by-element assembly of the Hessian
-    direct   = direct_solvers.symmetric_solver(DIRECT_SOLVER)
-    fixed    = np.ravel_multi_index(([0, 1], [0, 0], [0, 0], [0, 0]), u_work.s.shape)   # node 0: no rigid translation
-
 
 def assemble_regularization():
     """R as a sparse matrix for the direct solver, element by element with the sparsity pattern of `assembly`"""
@@ -737,6 +836,72 @@ def assemble_regularization():
 
 R_sparse = assemble_regularization() if (SOLVER == 'direct' and USE_REG) else None   # constant: assembled once
 
+# start point of a load step with PREDICTOR = 'solid' (Martin) ==========================================================
+# PRED_EPS: weight of the solids (x mu / mu_m) against 1 in the voids (setting at the top, --pred_eps)
+# 'direct': the predictor matrix B^T W c B is factorised once; 'cg': the same system is solved matrix-free with CG and
+#           the Green preconditioner of B^T W B (c = 1), on the CPU / GPU / with MPI like the trust-region CG
+if PREDICTOR in ('solid', 'auto'):
+    c_pred = np.choose(np.asarray(phase_host).astype(int), [PRED_EPS * mu_matrix, 1.0, PRED_EPS * CONTRAST])  # [x, y]
+    c_pred_x = xp.asarray(c_pred)                                     # on the device of the fields
+    pred_cdF = discretization.get_displacement_gradient_sized_field(name='pred_cdF')
+    pred_rhs = discretization.get_unknown_size_field(name='pred_rhs')
+    if SOLVER == 'direct':
+        pred_solver = direct_solvers.symmetric_solver(DIRECT_SOLVER)
+        pred_solver.factorise(assembly.assemble(lambda dF: dF * c_pred)[free][:, free])   # constant: factorised once
+    else:
+        pred_du   = discretization.get_unknown_size_field(name='pred_du')
+        pred_grad = discretization.get_displacement_gradient_sized_field(name='pred_grad')
+
+        def pred_apply(x, Ax, c):
+            """Ax = B^T W (c grad x): the predictor system matrix (c = c_pred_x) or its Green reference (c = 1)"""
+            discretization.fft.communicate_ghosts(x)
+            discretization.apply_gradient_operator_mugrid(u_inxyz=x, grad_u_ijqxyz=pred_grad)
+            pred_grad.s[...] *= c
+            discretization.fft.communicate_ghosts(pred_grad)
+            discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=pred_grad, div_u_fnxyz=Ax,
+                                                                     apply_weights=True)
+            discretization.fft.communicate_ghosts(Ax)
+
+        def pred_reference_operator(input_field_inxyz, output_field_inxyz):
+            """B^T W B (c = 1): what the Green preconditioner of the predictor inverts"""
+            pred_apply(input_field_inxyz, output_field_inxyz, 1.0)
+
+        pred_green = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=I4rt,
+                                                                    operator=pred_reference_operator,
+                                                                    name='pred_green')   # own field name: the
+        # default name would overwrite the Green preconditioner of the trust-region CG
+
+        def pred_prec(x, Px):
+            discretization.fft.communicate_ghosts(x)
+            discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=pred_green,
+                                                       input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=Px)
+
+
+def solid_predictor(dF_mac):
+    """u increment du with dF_mac + grad du ~ 0 in the voids: min sum_q w_q c |dF_mac + grad du|^2 with c = 1 in the
+    voids and PRED_EPS mu / mu_m in the solids. The cell average of grad du is 0, so the cell average of F is still
+    the macro F: the solids take about dF_mac / (solid volume fraction)."""
+    pred_cdF.s[...] = xp.asarray(dF_mac)[:, :, None, None, None] * c_pred_x
+    discretization.fft.communicate_ghosts(pred_cdF)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=pred_cdF, div_u_fnxyz=pred_rhs,
+                                                             apply_weights=True)
+    if SOLVER == 'direct':
+        du = np.zeros(assembly.nb_unknowns)
+        du[free] = pred_solver.solve(-to_host(pred_rhs.s).ravel()[free])
+        return du
+    pred_rhs.s[...] *= -1                     # 'cg': B^T W c B du = -B^T W c dF_mac (du: up to a constant, irrelevant)
+    pred_du.s.fill(0)
+    its = []
+    try:
+        Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
+                                    hessp=lambda x, Ax: pred_apply(x, Ax, c_pred_x), b=pred_rhs, x=pred_du,
+                                    prec=pred_prec, rtol=PRED_TOL, atol=0.0, maxiter=PRED_MAXITER,
+                                    callback=lambda it, fields: its.append(it))
+    except Solvers.ConvergenceError:          # only a start point: the last iterate is good enough (the start-point
+        pass                                  # check below halves the step if it inverts an element)
+    tr_state['pred_its'] = len(its)
+    return to_host(pred_du.s).ravel().copy()
+
 def tr_hess(x):
     """Hessian of the energy in (u, f) as a sparse matrix: the u-u block assembled element by element from sri_dP,
     the lateral unknown f as one extra (bordered) row and column, H e_f from tr_hessp"""
@@ -749,8 +914,28 @@ def tr_hess(x):
         H = H + R_sparse  # third-medium regularization (u-u block) TMC
     return sparse_assembly.bordered(H, column_f) if LAT_UNKNOWN else H
 
+def save_csv():
+    """the stress-strain history so far -> CSV files (rank 0); called after every converged load step, so a run that is
+    stopped (time limit, crash) keeps all converged steps"""
+    H_all = np.array(hist['H']).reshape(-1, dim * dim)
+    P_all = np.array(hist['P']).reshape(-1, dim * dim) * S_REF
+    np.savetxt(data_folder_path + f'stress_strain_{LOAD_MODE}.csv', np.column_stack([np.arange(len(H_all)), H_all, P_all]),
+               delimiter=',', fmt='%.8f', comments='',
+               header='increment,H00,H01,H10,H11,P00 [MPa],P01 [MPa],P10 [MPa],P11 [MPa]')
+    if LOAD_MODE == 'fig4':
+        eps_ = np.array(hist['eps_nominal'])
+        str_ = np.array(hist['lateral_stretch'])
+        nu_ = np.zeros_like(eps_)
+        nu_[1:] = (str_[1:] - 1.0) / eps_[1:]
+        np.savetxt(data_folder_path + f'Fig4_finite_strain_{LOAD_DIRECTION}.csv',
+                   np.column_stack([eps_, -np.array(hist['P_load']) * S_REF, np.array(hist['P_lat']) * S_REF, str_, nu_]),
+                   delimiter=',', fmt='%.8f', comments='',
+                   header=f'nominal strain eps_{LOAD_DIRECTION} [-],nominal stress [MPa],lateral stress [MPa],'
+                          f'lateral stretch [-],nominal Poisson ratio [-]')
+
+
 max_step, t_load, inc = 1.0 / ninc, 0.0, 0
-min_step = max_step / 64
+min_step = max_step / MIN_STEP_DIV
 d_t      = max_step
 loc_x, loc_y = discretization.fft.subdomain_locations                     # MPI: offset of this rank's part of the grid
 n_x, n_y     = u_work.s.shape[-2:]
@@ -761,31 +946,53 @@ while t_load < 1.0 - 1e-12:
     d_t = min(d_t, 1.0 - t_load)
     tr_F_macro[...] = np.eye(dim) + (t_load + d_t) * E_LOAD * load_pattern
     tr_state['hess_at'], tr_state['cg'] = None, 0
-    try:                                      # start point = last converged u with the new macro F: inverted?
-        tr_evaluate(xp.asarray(x_cur))        # (then the solvers would see gradient 0 and report 'converged')
+    tr_state['pred_its'], pred_used = 0, False
+
+    def solid_start():                        # start point with the 'solid' predictor (host vector)
+        dF_mac = d_t * E_LOAD * load_pattern
+        if LAT_UNKNOWN:
+            dF_mac[l, l] = 0.0                # the lateral stretch is an unknown: it starts at its last value
+        u_old, f_old = tr_split(x_cur)
+        return to_host(tr_join(xp.asarray(u_old + solid_predictor(dF_mac)), f_old))
+
+    x_start = x_cur                           # 'affine' / 'auto': last converged u with the new macro F
+    if PREDICTOR == 'solid':
+        x_start, pred_used = solid_start(), True
+    try:                                      # start point inverted?
+        tr_evaluate(xp.asarray(x_start))      # (then the solvers would see gradient 0 and report 'converged')
     except RuntimeError as err:
-        d_t *= 0.5
-        if rank0:
-            print(f'  t = {t_load + 2 * d_t:.4f}: start point inadmissible ({err}) -> halve the step to '
-                  f'{d_t * E_LOAD * EPS_MAX.get(LOAD_DIRECTION, 1.0):.2e}', flush=True)
-        if d_t < min_step:
+        start_err = err
+        if PREDICTOR == 'auto':               # 'auto': the affine start point inverts an element -> 'solid' predictor
+            x_start, pred_used = solid_start(), True
+            try:
+                tr_evaluate(xp.asarray(x_start))
+                start_err = None
+            except RuntimeError as err2:
+                start_err = err2
+        if start_err is not None:
+            d_t *= 0.5
             if rank0:
-                print('  step below min_step: stopping', flush=True)
-            break
-        continue
+                print(f'  t = {t_load + 2 * d_t:.4f}: start point inadmissible ({start_err}) -> halve the step to '
+                      f'{d_t * E_LOAD * EPS_MAX.get(LOAD_DIRECTION, 1.0):.2e}', flush=True)
+            if d_t < min_step:
+                if rank0:
+                    print('  step below min_step: stopping', flush=True)
+                break
+            continue
     if SOLVER == 'cg':
-        res = tr_newton_bounded(tr_fun_host, x_cur, tr_hessp_host, precond=tr_precond_host, gtol=GTOL_ABS,
+        res = tr_newton_bounded(tr_fun_host, x_start, tr_hessp_host, precond=tr_precond_host, gtol=GTOL_ABS,
                                 maxiter=TR_MAXITER, delta0=TR_DELTA0, delta_max=TR_DELTA_MAX, inner_stop='energy',
                                 inner_delay=10, inner_tol=TR_INNER_TOL, inner_tau=TR_INNER_TAU, comm=MPI.COMM_WORLD,
                                 disp=rank0)
         sum_CG_its += tr_state['cg']
-        solver_info = f'CG its {tr_state["cg"]}'
+        solver_info = f'CG its {tr_state["cg"]}' + (f', predictor CG its {tr_state["pred_its"]}' if pred_used else '')
     else:
-        res = solvers_nonlinear.trust_region_exact(tr_fun, x_cur, tr_hess, gtol=GTOL_ABS, maxiter=TR_MAXITER,
+        res = solvers_nonlinear.trust_region_exact(tr_fun, x_start, tr_hess, gtol=GTOL_ABS, maxiter=TR_MAXITER,
                                                    delta0=TR_DELTA0, delta_max=TR_DELTA_MAX, fixed=fixed,
                                                    solver=direct, disp=rank0)
         sum_CG_its += res.nfactorisations    # (direct solver: factorisations instead of CG iterations)
-        solver_info = f'factorisations {res.nfactorisations}, negative eigenvalues {res.negative_eigenvalues}'
+        solver_info = (f'factorisations {res.nfactorisations}, negative eigenvalues {res.negative_eigenvalues}'
+                       + (', solid predictor' if pred_used and PREDICTOR == 'auto' else ''))
     sum_Newton_its += res.nit
     ok = bool(res.success) and res.fun < 0.5 * INADMISSIBLE_ENERGY
     if not ok:                                # keep x_cur (last converged state), halve the step
@@ -830,6 +1037,7 @@ while t_load < 1.0 - 1e-12:
             print(f'inc {inc:3d}  t = {t_load:.4f} | F - I = {np.array2string(total_macro_gradient.ravel(), precision=5)} | '
                   f'P [MPa] = {np.array2string(P_avg.ravel() * S_REF, precision=6)} | TR its {res.nit}, '
                   f'{solver_info}', flush=True)
+        save_csv()                            # CSV after every converged step (survives a time limit)
 
     if plot_load_cases and discretization.communicator.size == 1 and DEVICE == 'cpu':
         from matplotlib import pyplot as plt
@@ -873,12 +1081,8 @@ if discretization.communicator.rank == 0:
     # ------------------------------------------------------------------------
     # all load modes: full macro F - I and average P per increment -> CSV
     # ------------------------------------------------------------------------
-    H_all = np.array(hist['H']).reshape(-1, dim * dim)
-    P_all = np.array(hist['P']).reshape(-1, dim * dim) * S_REF
-    fname_all = data_folder_path + f'stress_strain_{LOAD_MODE}.csv'
-    np.savetxt(fname_all, np.column_stack([np.arange(len(H_all)), H_all, P_all]), delimiter=',', fmt='%.8f',
-               comments='', header='increment,H00,H01,H10,H11,P00 [MPa],P01 [MPa],P10 [MPa],P11 [MPa]')
-    print(f'saved {fname_all}   (H = F - I macro, P = 1st Piola-Kirchhoff average)')
+    save_csv()                                # (also written after every step; here once more for runs without steps)
+    print(f'saved {data_folder_path}stress_strain_{LOAD_MODE}.csv   (H = F - I macro, P = 1st Piola-Kirchhoff average)')
 
 if discretization.communicator.rank == 0 and LOAD_MODE == 'fig4':
     # ------------------------------------------------------------------------
@@ -890,12 +1094,7 @@ if discretization.communicator.rank == 0 and LOAD_MODE == 'fig4':
     stretch    = np.array(hist['lateral_stretch'])
     nu_nom     = np.zeros_like(eps_nom)
     nu_nom[1:] = (stretch[1:] - 1.0) / eps_nom[1:]               # nominal Poisson ratio ('exact': computed; 'simple': = NU_LAT)
-    fname = data_folder_path + f'Fig4_finite_strain_{LOAD_DIRECTION}.csv'
-    np.savetxt(fname, np.column_stack([eps_nom, stress_MPa, lat_MPa, stretch, nu_nom]),
-               delimiter=',', fmt='%.8f', comments='',
-               header=f'nominal strain eps_{LOAD_DIRECTION} [-],nominal stress [MPa],lateral stress [MPa],'
-                      f'lateral stretch [-],nominal Poisson ratio [-]')
-    print(f'saved {fname}')
+    print(f'saved {data_folder_path}Fig4_finite_strain_{LOAD_DIRECTION}.csv')   # (written by save_csv)
     print(f'initial slope = {stress_MPa[1] / eps_nom[1]:.4f} MPa | secant slope at eps = {eps_nom[-1]:.4f}: '
           f'{stress_MPa[-1] / eps_nom[-1]:.4f} MPa | max |lateral / axial stress| = '
           f'{np.max(np.abs(lat_MPa[1:] / stress_MPa[1:])):.2%}')
