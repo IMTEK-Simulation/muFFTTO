@@ -99,6 +99,15 @@ Unreleased
   - Not yet: faces of adapted grids (`boundary_forces` raises), forces for elements with several nodes per pixel.
     Faces of adapted grids followed in step B4 (below).
 
+* Library inspection (2026-12-03, `docs/known_issues.md` "Fixed"):
+  - A discretization builds its element once (it was built twice): about half the setup time.
+  - JAX (shape-function derivatives of the reference element only) runs on the CPU unless `JAX_PLATFORMS` is set:
+    it no longer takes the GPU memory that the CuPy fields need.
+  - The Green preconditioner finds the zero frequency from the Fourier frequencies (`fft.ifftfreq`) instead of
+    assuming that it sits where the real-space origin is; results unchanged, 4 MPI ranks tested.
+  - Removed the stale "not tested for multiple nodal points per pixel" warnings; the operator setup catches only a
+    missing stencil and names the right operator.
+
 * Faces of adapted grids, step B4 of the restructuring (`docs/theory.md` section 9.4).
   - `boundary_forces` integrates over the physical face, where the nodes of the grid are: `f_a = int N_a t dA` over
     the segments (2D) or bilinear quadrilaterals (3D) between the face nodes, 2 Gauss points per direction. A

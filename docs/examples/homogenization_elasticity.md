@@ -13,7 +13,7 @@ For background, see the theory notes:
 [FE on a pixel grid](../theory.md#4-finite-element-discretization-on-a-pixel-grid),
 [linear system & preconditioner](../theory.md#5-assembling-and-solving-the-linear-system),
 [effective properties](../theory.md#6-effective-homogenized-properties),
-[array conventions](../theory.md#9-notation-and-array-conventions).
+[array conventions](../theory.md#10-notation-and-array-conventions).
 The conductivity page ([homogenization_conductivity.md](homogenization_conductivity.md)) explains the
 common machinery (Green preconditioner, ghosts, MPI) in more detail. This page focuses on what changes for
 vector-valued unknowns.

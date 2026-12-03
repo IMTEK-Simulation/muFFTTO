@@ -514,15 +514,17 @@ def test_serial_and_mpi_give_the_same_results(tmp_path):
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(('OMPI_', 'PMIX_', 'PMI_'))}
     results = {}
-    for nb_ranks in (1, 2):
+    ranks = (1, 2, 4) if (os.cpu_count() or 1) >= 4 else (1, 2)       # 4 ranks: pencils in 3D
+    for nb_ranks in ranks:
         output = tmp_path / f'boundaries_{nb_ranks}.json'
         run = subprocess.run(['mpirun', '-n', str(nb_ranks), sys.executable, '-m', 'mpi4py', __file__, str(output)],
                              env=environment, capture_output=True, text=True)
         assert run.returncode == 0, f'mpirun -n {nb_ranks} failed:\n{run.stdout}\n{run.stderr}'
         results[nb_ranks] = json.loads(output.read_text())
-    for name in results[1]:
-        assert results[2][name][0] == results[1][name][0], name
-        assert results[2][name][1] == pytest.approx(results[1][name][1], rel=1e-10), name
+    for nb_ranks in ranks[1:]:
+        for name in results[1]:
+            assert results[nb_ranks][name][0] == results[1][name][0], (nb_ranks, name)
+            assert results[nb_ranks][name][1] == pytest.approx(results[1][name][1], rel=1e-10), (nb_ranks, name)
 
 
 if __name__ == '__main__':

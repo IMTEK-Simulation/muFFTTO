@@ -13,7 +13,7 @@ The background theory is in [theory.md](../theory.md), in particular
 [solving the linear system](../theory.md#5-assembling-and-solving-the-linear-system),
 [effective properties](../theory.md#6-effective-homogenized-properties),
 [topology optimization](../theory.md#7-topology-optimization) and
-[notation](../theory.md#9-notation-and-array-conventions).
+[notation](../theory.md#10-notation-and-array-conventions).
 
 | File | Dim | Physics | Element (`element_type`) | Grid | Optimizer | Target |
 |---|---|---|---|---|---|---|

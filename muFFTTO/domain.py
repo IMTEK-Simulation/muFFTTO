@@ -493,14 +493,8 @@ class Discretization:
         self.discretization_type = discretization_type  # only finite elements for now
 
         if discretization_type == 'finite_element':
-            # finite element properties
+            # finite element properties (the element data were filled in above by get_discretization_info)
             self.element_type = element_type
-            self.nb_quad_points_per_pixel = None
-            self.quadrature_weights = None
-            self.quad_points_coord = None
-            self.quad_points_coord_parametric = None
-
-            self.get_discretization_info(element_type)
 
             # full (local) array shapes:
             #   unknown       [f, n, x, y, z]
@@ -530,8 +524,8 @@ class Discretization:
             # Missing stencils (not provided by the element) are skipped with a message.
             try:
                 self.gradient_op = GenericLinearOperator(point_of_origin, self.B_grad_at_pixel_dqnijk)
-            except:
-                print(f'self.gradient_op does not exist ')
+            except AttributeError:
+                print('self.gradient_op does not exist')
             try:
                 # Hessian operator ---> due to muGrid set up, we can't have ij outpu shape. So I reshape the Hessian operator
                 H_deqnijk = self.H_hess_at_pixel_deqnijk
@@ -539,17 +533,17 @@ class Discretization:
                     self.H_hess_at_pixel_deqnijk.reshape(self.domain_dimension * self.domain_dimension,
                                                          *H_deqnijk.shape[2:]))
                 self.hessian_op = GenericLinearOperator(point_of_origin, H_flat_Dqnijk)
-            except:
-                print(f'self.hessian_op does not exist ')
+            except AttributeError:
+                print('self.hessian_op does not exist')
             try:
                 self.interpolation_op = GenericLinearOperator(point_of_origin, self.N_at_quad_points_dqnijk)
-            except:
-                print(f'self.interpolation_op does not exist ')
+            except AttributeError:
+                print('self.interpolation_op does not exist')
 
             try:
                 self.laplacian = GenericLinearOperator(point_of_origin, self.L_laplace_at_pixel_eqnijk)
-            except:
-                print(f'self.interpolation_op does not exist ')
+            except AttributeError:
+                print('self.laplacian does not exist')
 
             # displacement              [f,n,x,y,z]
             # rhs                       [f,n,x,y,z]
@@ -562,12 +556,6 @@ class Discretization:
             # only the array sizes are defined.
             # finite element properties
             self.element_type = element_type
-            self.nb_quad_points_per_pixel = None
-            self.quadrature_weights = None
-            self.quad_points_coord = None
-            self.quad_points_coord_parametric = None
-
-            self.get_discretization_info(element_type)
             self.unknown_size = [*self.cell.unknown_shape, self.nb_nodes_per_pixel, *self.nb_of_pixels]
             self.gradient_size = [*self.cell.gradient_shape, self.nb_quad_points_per_pixel, *self.nb_of_pixels]
             self.material_data_size = [*self.cell.material_data_shape, self.nb_quad_points_per_pixel,
@@ -934,8 +922,6 @@ class Discretization:
         gradient ``grad_x u = (B u) . F^-1``.
         """
 
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('Gradient operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
@@ -1021,8 +1007,6 @@ class Discretization:
         if isinstance(gradient_field_ijqxyz, np.ndarray):
             raise TypeError("apply_gradient_transposed_operator_mugrid does not support ndarray")
 
-        # if self.nb_nodes_per_pixel > 1:
-        #     warnings.warn('Gradient operator is not tested for multiple nodal points per pixel.')
         # clear div array
         # get quadrature weights
         if apply_weights:
@@ -1079,8 +1063,6 @@ class Discretization:
         On an adapted grid (:mod:`muFFTTO.grids`) the Hessian with respect to
         the physical coordinates, ``H_x u = F^-T [H_X u - grad_x u . H_X x] F^-1``.
         """
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
@@ -1128,8 +1110,6 @@ class Discretization:
         ``[d, d*d, q, ...]`` scratch field ``'Hessian_u_flat'`` (on an adapted
         grid with respect to the physical coordinates, as there).
         """
-        # if self.nb_nodes_per_pixel > 1:
-        #     warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
@@ -1182,8 +1162,6 @@ class Discretization:
         adapted grid the transpose of the physical Hessian with the physical
         weights ``w_q J`` (:meth:`muFFTTO.grids.AdaptedGrid.hessian_fluxes`).
         """
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(nodal_field_inxyz, np.ndarray):
@@ -1444,8 +1422,6 @@ class Discretization:
         if isinstance(quad_field_ijqxyz, np.ndarray):
             raise TypeError("apply_N_transposed_operator_mugrid does not support ndarray")
 
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('apply_N_transposed_operator_mugrid is not tested for multiple nodal points per pixel.')
         # clear div array
         # get quadrature weights
         if apply_weights:
@@ -2387,10 +2363,11 @@ class Discretization:
         inverted; it is (numerically) zero because the stencil of ``K_ref``
         sums to zero, so the preconditioner annihilates the mean); for
         several nodes per pixel its pseudo-inverse is used.
-        ``np.any(np.all(icoords == 0, axis=0))`` checks whether the local MPI
-        rank owns the pixel/frequency at the origin -- only that rank places
-        the impulse and treats index 0 specially. The impulse response
-        computation is collective (ghost exchange, FFT).
+        The rank that owns the pixel at the origin (``fft.icoords``) places
+        the impulse; the rank whose Fourier subdomain holds ``k = 0``
+        (``fft.ifftfreq``, :meth:`_zero_frequency_index`) treats that block
+        specially. The impulse response computation is collective (ghost
+        exchange, FFT).
 
         """
         if operator is None:
@@ -2457,12 +2434,14 @@ class Discretization:
             G_batch = reshaped_matrices.transpose(2, 0, 1)  # shape: (N, d, d)
             # (transpose returns a view, so the in-place inversion below also updates reshaped_matrices)
             # Invert each matrix using np.linalg.inv (vectorized)
-            if np.any(np.all(self.fft.icoords == 0, axis=0)) and not invert_zero_mode:
+            zero = self._zero_frequency_index()
+            if zero is not None and not invert_zero_mode:
                 # this core has the zero mode: K_hat(0) is singular -> do not invert it, and set it to exactly zero:
                 # it is only zero up to round-off ~ |C_ref| eps, which for a large reference (e.g. E = 1e10) is
                 # orders of magnitude above the inverted blocks ~ 1/|C_ref| and makes G asymmetric and indefinite
-                G_batch[1:, ...] = np.linalg.inv(G_batch[1:, ...])  # shape: (N, d, d)
-                G_batch[0, ...] = 0.0
+                others = np.arange(G_batch.shape[0]) != zero
+                G_batch[others] = np.linalg.inv(G_batch[others])  # shape: (N, d, d)
+                G_batch[zero] = 0.0
             else:
                 G_batch[0:, ...] = np.linalg.inv(G_batch[0:, ...])  # shape: (N, d, d)
 
@@ -2539,13 +2518,13 @@ class Discretization:
             # Transpose to shape (N, n_dof, n_dof) for batch inversion
             G_batch = reshaped_matrices.transpose(2, 0, 1)  # shape: (N, d, d)
             # Invert each matrix using np.linalg.inv (vectorized)
-            if np.any(np.all(self.fft.icoords == 0, axis=0)):  # check if the core has zero mode
+            zero = self._zero_frequency_index()
+            if zero is not None:  # this core has the zero mode
                 # with several nodes per pixel K_hat(0) is singular but not zero
                 # (relative motion of the sub-nodes is resisted) -> pseudo-inverse
-                G_batch[0, ...] = np.linalg.pinv(G_batch[0, ...],
-                                                 rcond=1e-8)  # shape: (N, d, d) # do not invert zero mode
-
-                G_batch[1:, ...] = np.linalg.inv(G_batch[1:, ...])  # shape: (N, d, d) # do not invert zero mode
+                others = np.arange(G_batch.shape[0]) != zero
+                G_batch[zero] = np.linalg.pinv(G_batch[zero], rcond=1e-8)
+                G_batch[others] = np.linalg.inv(G_batch[others])  # shape: (N, d, d)
             else:
                 G_batch[0:, ...] = np.linalg.inv(G_batch[0:, ...])  # shape: (N, d, d)
 
@@ -2555,6 +2534,12 @@ class Discretization:
             preconditioner_diagonals_ininqks.s[...] = G_diag_ijxy.reshape(original_shape_ininqks)[...]
 
         return preconditioner_diagonals_ininqks
+
+    def _zero_frequency_index(self):
+        """The place of ``k = 0`` in the flattened local Fourier subdomain, or None if another MPI rank holds it."""
+        frequency = np.asarray(tensor_operations.to_host(self.fft.ifftfreq))
+        zero = np.flatnonzero(np.all(frequency == 0, axis=0).ravel())
+        return int(zero[0]) if zero.size else None
 
     def get_preconditioner_Jacobi_mugrid(self, material_data_field_ijklqxyz: Field = None,
                                          constitutive: callable = None,

@@ -38,10 +38,18 @@ Supported element types (keys of ``_ELEMENT_FACTORIES``)
 ``trilinear_hexahedron``, ``trilinear_hexahedron_1Q``, ``linear_triangles``,
 ``linear_triangles_tilled``.
 """
-import jax
-import jax.numpy as jnp
-import numpy as np
+import os
 import warnings
+
+import numpy as np
+
+# JAX only differentiates the shape functions of the reference element (small arrays, once per discretization). Keep
+# it on the CPU: on a machine with a GPU it would otherwise take most of the GPU memory at its first use, the memory
+# that the fields need on the GPU (CuPy). Set JAX_PLATFORMS before importing muFFTTO to choose another platform.
+os.environ.setdefault('JAX_PLATFORMS', 'cpu')
+import jax  # noqa: E402
+import jax.numpy as jnp  # noqa: E402
+
 # Double precision in JAX (default is float32), needed so AD-derived stencils match numpy precision.
 jax.config.update("jax_enable_x64", True)
 

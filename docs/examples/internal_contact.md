@@ -14,7 +14,7 @@ Background: [cell problem](../theory.md#1-periodic-homogenization-the-cell-probl
 [finite-strain elasticity](../theory.md#3-finite-strain-elasticity),
 [FE on a pixel grid](../theory.md#4-finite-element-discretization-on-a-pixel-grid),
 [solving](../theory.md#5-assembling-and-solving-the-linear-system),
-[notation](../theory.md#9-notation-and-array-conventions).
+[notation](../theory.md#10-notation-and-array-conventions).
 
 ## Physics: third-medium contact (TMC)
 
