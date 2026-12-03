@@ -35,7 +35,7 @@ The returned operator arrays have the layout ``[d, (e,) q, n, i, j, (k)]``:
 Supported element types (keys of ``_ELEMENT_FACTORIES``)
 -------------------------------------------------------
 ``linear_1D``, ``quadratic_1D``, ``bilinear_rectangle``, ``biquadratic_rectangle``,
-``trilinear_hexahedron``, ``trilinear_hexahedron_1Q``, ``linear_triangles``,
+``biquadratic_rectangle_lobatto``, ``trilinear_hexahedron``, ``trilinear_hexahedron_1Q``, ``linear_triangles``,
 ``linear_triangles_tilled``.
 """
 import jax
@@ -149,6 +149,8 @@ _ELEMENT_FACTORIES = {
     'quadratic_1D': lambda domain: Element.quadratic_1D(domain.pixel_size),
     'bilinear_rectangle': lambda domain: Element.bilinear_quad(domain.pixel_size),
     'biquadratic_rectangle': lambda domain: Element.biquadratic_quad(domain.pixel_size),
+    # the same Q9 element with 3 x 3 Gauss-Lobatto quadrature (points at the nodes)
+    'biquadratic_rectangle_lobatto': lambda domain: Element.biquadratic_quad(domain.pixel_size, quadrature='lobatto'),
     'trilinear_hexahedron': lambda domain: Element.trilinear_hex(domain.pixel_size),
     'trilinear_hexahedron_1Q': lambda domain: Element.trilinear_hex_1Q(domain.pixel_size),
     # the same one-point element; Discretization adds the hourglass control (muFFTTO.hourglass_control)
@@ -895,8 +897,8 @@ class Element:
                    node_layout=(1, 2, 2))
 
     @classmethod
-    def biquadratic_quad(cls, pixel_size):
-        """9-node biquadratic quadrilateral (Q9). Reference element: [-1,1]^2. 3x3 Gauss quadrature.
+    def biquadratic_quad(cls, pixel_size, quadrature='gauss'):
+        """9-node biquadratic quadrilateral (Q9). Reference element: [-1,1]^2. 3x3 Gauss or Gauss-Lobatto quadrature.
 
         Shape functions are tensor products of the 1D quadratic Lagrange
         polynomials on nodes xi in {-1, 0, +1}:
@@ -915,13 +917,22 @@ class Element:
         filled with an identically zero dummy factor. See the ASCII sketch and
         the MAPPING table below.
 
-        Quadrature: 3x3 Gauss-Legendre (points 0, +-sqrt(3/5), weights 8/9, 5/9),
-        multiplied by det J = h_x h_y / 4.
+        Quadrature, multiplied by det J = h_x h_y / 4:
+
+        * ``'gauss'`` (default): 3x3 Gauss-Legendre, points 0, +-sqrt(3/5), weights 8/9, 5/9;
+          exact for polynomials up to degree 5 in each direction.
+        * ``'lobatto'``: 3x3 Gauss-Lobatto-Legendre, points 0, +-1 (the 9 element nodes),
+          weights 4/3, 1/3; exact up to degree 3 in each direction. The points on the
+          element edges and corners are shared with the neighbouring elements (each
+          element evaluates its own gradient there).
 
         Parameters
         ----------
         pixel_size : array-like, shape (2,)
             (h_x, h_y).
+        quadrature : {'gauss', 'lobatto'}
+            3x3 Gauss-Legendre or Gauss-Lobatto-Legendre rule (same point order:
+            xi fastest, then eta).
 
         Returns
         -------
@@ -1011,10 +1022,15 @@ class Element:
         jacobian_of_pixel = np.array([[h_x / 2, 0.],
                                       [0., h_y / 2]])
 
-        # 3x3 Gauss-Legendre quadrature in reference [-1,1]^2 (exact up to degree 5 per direction)
-        gauss_coord = np.sqrt(3.0 / 5.0)
+        if quadrature == 'gauss':      # 3x3 Gauss-Legendre in [-1,1]^2 (exact up to degree 5 per direction)
+            gauss_coord = np.sqrt(3.0 / 5.0)
+            gauss_1d_w = np.array([5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0])
+        elif quadrature == 'lobatto':  # 3x3 Gauss-Lobatto-Legendre: points at the nodes (exact up to degree 3)
+            gauss_coord = 1.0
+            gauss_1d_w = np.array([1.0 / 3.0, 4.0 / 3.0, 1.0 / 3.0])
+        else:
+            raise ValueError(f"quadrature must be 'gauss' or 'lobatto', not {quadrature!r}")
         gauss_1d_pts = np.array([-gauss_coord, 0.0, gauss_coord])
-        gauss_1d_w = np.array([5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0])
 
         quadrature_points_qi = np.array([[xi, eta]
                                          for eta in gauss_1d_pts
