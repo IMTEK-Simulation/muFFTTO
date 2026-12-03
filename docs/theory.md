@@ -602,7 +602,7 @@ The code (`muFFTTO.preconditioners`, every preconditioner a callable `P(r, z)`):
 * `preconditioners.Dual(discretization, C_ref, material, formulation)`: $G\,K(\mathbb C^{\rm ref}\mathbb C^{-1}\mathbb C^{\rm ref})\,G$
   with $\mathbb C^{\rm ref}$ the stiff (solid) tangent; for a `ScaledMaterial` $s(x)\,\mathbb C^{\rm ref}$ the dual
   material $\mathbb C^{\rm ref}/s$ follows the scale field without an update (`preconditioners.dual_material`, Mandel
-  inverse for full fields in 2D and 3D).
+  inverse for full fields in 2D and 3D). On adapted grids see §8.5.
 * **Zero frequency.** $\hat K^{\rm ref}(0)$ is singular because constants
   form the kernel. With one node per pixel its block is left un-inverted, and
   it is numerically zero because the stencil sums to zero. The
@@ -1060,7 +1060,9 @@ Everything built from them (system matrix, right-hand side, stresses,
 energies, the explicit-stress operators of the Newton solvers, the Jacobi
 diagonal) acts on the physical grid without changes of its own; the material
 models never see the grid. `grid.pull_back_tangent(C)` returns
-$\tilde{\mathbb C}$ for tools that need the tangent itself.
+$\tilde{\mathbb C}$ (of a field or a `ScaledMaterial`) for tools that need the
+tangent itself, `grid.pull_back_compliance(S)` its counterpart for
+compliances (§8.5).
 
 Conventions:
 
@@ -1113,11 +1115,92 @@ difference from the regular coordinates is the grid displacement:
   implementation on $[-L,L]^2$ with a fixed outer boundary, layout
   `P[i, j, xy]`.
 
+**A new method** needs no change of the library. It is a function that
+returns
+
+* `x`: the vertex coordinates `[dim, Nx, Ny(, Nz)]` of the whole grid, vertex
+  $(i, j)$ being the lower-left corner of pixel $(i, j)$, with $x - X$
+  periodic, the same array on every MPI rank (compute it on rank 0 and
+  broadcast it, as `zecevic` and `snap` do);
+* optionally `phase` `[Nx, Ny(, Nz)]`, the phase of every pixel on the new
+  grid, if the method decides it.
+
+By convention it takes the discretization first, `method(disc, geometry,
+**options) -> x, phase`, so it knows the grid size and the cell.
+`set_grid_deformation(x, phase)` checks the shapes and $J > 0$.
+
 Examples (`examples/grid_adaptation/`): `example_2D_adapted_grid_elasticity.py`
 (circle inclusion, one discretization adapted with `zecevic` and `snap`,
-compared with a fine regular grid) and
+compared with a fine regular grid),
 `example_2D_homogenization_{conductivity,elasticity}_transformed_grid.py`
-(an analytic sinusoidal map).
+(an analytic sinusoidal map) and `example_2D_adapted_grid_preconditioners.py`
+(the five preconditioners of §8.5 on a fitted grid, the same
+$\mathbb C^{\rm eff}$).
+
+### 8.5 Preconditioners on adapted grids
+
+On the regular grid, where the unknowns live, the system matrix of the adapted
+grid is $K = B^T W\,\tilde{\mathbb C}\,B$ (§8.2). Each preconditioner takes
+from this form what it can use:
+
+| preconditioner | on an adapted grid |
+|---|---|
+| Green (`preconditioners.Green`) | $K^{\rm ref} = B^T W\,\mathbb C^{\rm ref} B$ of the regular grid: it must be the same in every pixel for the FFT to diagonalise it, so it does not see the grid |
+| Jacobi (`preconditioners.Jacobi`) | $D^{-1}$, $D$ the diagonal of the physical $K$ (Dirac combs through $K$) |
+| Green–Jacobi (`preconditioners.GreenJacobi`) | $D^{-1/2}\,G\,D^{-1/2}$, $D$ as for Jacobi |
+| Dual (`preconditioners.Dual`) | $G\,K^{\rm reg}(\mathbb C^{\rm ref}\tilde{\mathbb S}\,\mathbb C^{\rm ref})\,G$: the dual of $\tilde{\mathbb C}$ (below) |
+| multigrid (`multigrid.Multigrid`) | fine level $B^T W\,\tilde{\mathbb C}\,B$ itself, coarse levels regular grids with $\tilde{\mathbb C}$ averaged (below) |
+
+**Dual.** The dual material of the regular grid is
+$\mathbb C^{\rm ref}\mathbb C^{-1}\mathbb C^{\rm ref}$. On the adapted grid
+the material of the regular grid is $\tilde{\mathbb C}$; for small strain it
+is singular on $\{W F : W \text{ skew}\}$ instead of the skew tensors. Its
+dual uses the pulled-back compliance
+
+$$
+\tilde{\mathbb S}_{iJkL} = \frac1J\,F_{jJ}\,\mathbb S_{ijkl}\,F_{lL},
+\qquad \mathbb S = \mathbb C^{-1}\ \text{(on the symmetric strains)},
+$$
+
+the compliance of the flux of the regular grid $\tau = J\sigma F^{-T}$:
+$\int\sigma:\mathbb S:\sigma\,dx = \int\tau:\tilde{\mathbb S}:\tau\,dX$
+(conductivity: $\tilde A^{-1} = F^T A^{-1} F/J$). For an invertible tangent
+$\tilde{\mathbb S} = \tilde{\mathbb C}^{-1}$; for small strain it is a
+generalised inverse, $\tilde{\mathbb C}\tilde{\mathbb S}\tilde{\mathbb C} = \tilde{\mathbb C}$.
+The dual material $\mathbb C^{\rm ref}\tilde{\mathbb S}\,\mathbb C^{\rm ref}$
+is a tangent of the regular grid, applied there (`with disc.regular_grid()`);
+for $F = I$ it is the dual material of the regular grid. The physical dual
+material applied with the physical $K$ would miss the grid: in 1D ($F = J$)
+$K = K^{\rm reg}(\mathbb C/J)$, whose dual is
+$K^{\rm reg}((\mathbb C^{\rm ref})^2 J/\mathbb C)$, while the physical one
+gives $K^{\rm reg}((\mathbb C^{\rm ref})^2/(\mathbb C J))$, off by $J^2$.
+A `ScaledMaterial` $s\,\mathbb C^{\rm ref}$ still needs no update: the dual
+material is $D_1/s$, with $D_1$ that of $\mathbb C^{\rm ref}$ on the grid,
+divided by the current scale at every application
+(`grid.pull_back_compliance`, `preconditioners.dual_material`).
+
+**Multigrid.** On an adapted grid the levels hold a full tangent field instead
+of the scale (`tensor_material`, the default there); the usage stays the same
+(write `mg.scale`, call `mg.setup()`):
+
+* `setup()` writes $\tilde{\mathbb C} = J F^{-1}(s\,\mathbb C_0)F^{-T}$ into the
+  fine level (`grid.pull_back_tangent`). Its stencil operator on the regular
+  grid is the physical $K$ (`mg.apply_K`).
+* The coarse levels are regular grids. In reference coordinates their nodal
+  spaces are nested in the fine one, so the prolongation $P$ is that of the
+  regular hierarchy. Each holds $\tilde{\mathbb C}$ averaged by the rules of
+  the regular hierarchy: triangles the mean of the four fine triangles (the
+  exact Galerkin operator), rectangles and hexahedra the mean of the fine
+  cell in each quadrant or octant.
+* $\lambda_{\max}$ of the Chebyshev smoother comes from the power iteration;
+  the guaranteed bound needs the material $s\,\mathbb C_0$ on every level.
+* Under MPI the agglomerated coarse levels on rank 0 receive the tangent field.
+* Not available: the fused operator, single precision and one-point coarse
+  levels with hourglass control.
+
+**After `set_grid_deformation`** recompute what depends on the grid: `update`
+of Jacobi, Green–Jacobi and Dual, `setup()` of the multigrid. The Green
+operator stays.
 
 ---
 

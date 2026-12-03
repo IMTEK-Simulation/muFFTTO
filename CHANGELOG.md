@@ -23,11 +23,29 @@ Unreleased
     The two `examples/grid_adaptation/*_transformed_grid.py` examples use `set_grid_deformation` and give the
     former results; `docs/theory.md` section 8 describes the new design.
   - Not yet on adapted grids (`NotImplementedError`): Hessian operators, hourglass control, sparse assembly,
-    multigrid, two-sided error bounds.
+    two-sided error bounds.
   - The topology-optimization functions use the operators of the discretization instead of its stencils.
   - Fixed `geometry.circle_inclusion` for point lists `[2, N]` (as `grid_adaptation` passes them).
   - Example `examples/grid_adaptation/example_2D_adapted_grid_elasticity.py` (one discretization adapted with two
     methods), tests `test/test_grids.py`.
+
+* Adapted grids, step A3: all five preconditioners work on adapted grids (`docs/theory.md` section 8.5).
+  - `Dual`: the dual of the pulled-back tangent, `C_ref S~ C_ref` with the pulled-back compliance
+    `S~ = F^T C^-1 F / J` (new `AdaptedGrid.pull_back_compliance`), applied with the stiffness of the regular grid.
+    A `ScaledMaterial` still needs no update. Unchanged (bit-identical) on regular grids.
+  - `multigrid.Multigrid` on adapted grids: every level holds a full tangent (`tensor_material`, the default on
+    adapted grids), the fine level the pulled-back tangent of `s C_0` (its operator is the physical `K`), the
+    coarse levels its average; `lmax` by power iteration (new default `lmax=None`: `'bound'` on regular grids,
+    `'power'` with a tensor material); MPI agglomeration passes the tangent on. Not with the fused operator,
+    single precision or hourglass control.
+  - `multigrid.Multigrid` with `bilinear_rectangle`: the coarse Gauss point in quadrant (i, j) takes the mean of the
+    fine pixel (2I+i, 2J+j), as the octant rule in 3D. Before, the triangle rule was applied and two of the four
+    coarse Gauss points had no material. Elements with several nodes per pixel raise `NotImplementedError`.
+  - `AdaptedGrid.pull_back_tangent` accepts a `ScaledMaterial`.
+  - After `set_grid_deformation`: `update` Jacobi, Green-Jacobi and Dual, `setup()` the multigrid.
+  - Example `examples/grid_adaptation/example_2D_adapted_grid_preconditioners.py` (the five preconditioners on a
+    fitted grid, the same effective stiffness); tests in `test/test_grids.py` (on a fitted grid, F = I equals the
+    regular grid, 2 MPI ranks with the agglomerated coarse levels, GPU) and the Q1 case of `test/test_multigrid.py`.
 
 * Direct solution of (finite-strain) cell problems, serial:
   - `muFFTTO/direct_solvers.py`: symmetric sparse factorisation with the inertia (number of negative eigenvalues);

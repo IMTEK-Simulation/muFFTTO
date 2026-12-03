@@ -14,14 +14,18 @@ discretization) and has the method ``apply(r, z)``:
   ``2 mu I_sym`` (:func:`isotropic_identity`): the Jacobi diagonal carries the local magnitude.
 * :class:`Dual` -- the dual preconditioner ``G K(C_ref C^-1 C_ref) G``: Green applied before and after the stiffness
   of the dual material ``C_ref C(x)^-1 C_ref`` (:func:`dual_material`), with ``C_ref`` the stiff (solid) tangent.
+* The geometric multigrid (V-cycle) is :class:`muFFTTO.multigrid.Multigrid`.
 
-Adapted grids (:mod:`muFFTTO.grids`): the Green operator is built on the regular grid (it must be the same in every
-pixel), while the Jacobi diagonal is that of the system matrix on the physical grid. Green-Jacobi therefore sees the
-grid through its diagonal.
+Adapted grids (:mod:`muFFTTO.grids`): the system matrix is ``K = B^T W C~ B`` on the regular grid with the
+pulled-back tangent ``C~ = J F^-1 C F^-T``. The Green operator is built on the regular grid (it must be the same in
+every pixel); the Jacobi diagonal is that of the system matrix on the physical grid, so Green-Jacobi sees the grid
+through its diagonal; the dual material is the dual of ``C~``, ``C_ref S~ C_ref`` with the pulled-back compliance
+``S~ = F^T C^-1 F / J``, and the dual stiffness is applied on the regular grid.
 
 Material updates: :meth:`Jacobi.update`, :meth:`GreenJacobi.update` recompute the diagonal for a new material; the
 dual material of a :class:`muFFTTO.material_data.ScaledMaterial` follows its scale field (nothing to update), a full field
-is recomputed with :meth:`Dual.update`.
+is recomputed with :meth:`Dual.update`. After :meth:`muFFTTO.grids.AdaptedGrid.set_grid_deformation` call ``update``
+of every Jacobi, Green-Jacobi and Dual preconditioner (the Green operator does not change).
 
 Give every preconditioner that has to coexist on one discretization its own ``name``: the names select the work
 fields.
@@ -169,6 +173,11 @@ class Dual(mugrid_preconditioners.Preconditioner):
     ``C`` at every application, so it follows the material without an update. ``C`` must be invertible everywhere
     (no true void: use a small residual stiffness).
 
+    Adapted grids: ``K_dual`` is the stiffness of the regular grid with the dual of the pulled-back tangent (see the
+    module docstring and :func:`dual_material`); for ``C = s(x) C_ref`` it is ``D_1 / s(x)`` with ``D_1`` the dual
+    material of ``C_ref`` on the grid, divided by the current scale at every application. Call :meth:`update` after
+    moving the grid.
+
     Parameters
     ----------
     discretization : muFFTTO.domain.Discretization
@@ -193,19 +202,35 @@ class Dual(mugrid_preconditioners.Preconditioner):
                                                            formulation=formulation, name=f'{name}-green')
         self._work = [discretization.get_unknown_size_field(name=f'{name}-work-{i}') for i in range(2)]
         self.dual_material = None
+        self._unit_dual = self._scale = None        # adapted grid, C = s C_ref: D_1 and the scale s
         self.update(material)
 
     def update(self, material):
-        """Recompute the dual material ``C_ref C^-1 C_ref`` (a ScaledMaterial needs no update)."""
-        self.dual_material = dual_material(self.discretization, self.reference_material, material,
-                                           out=self.dual_material, name=f'{self.name}-material')
+        """Recompute the dual material ``C_ref C^-1 C_ref`` (a ScaledMaterial needs no update, apart from a new
+        grid)."""
+        d = self.discretization
+        if d.grid.is_adapted and isinstance(material, ScaledMaterial):
+            self._scale = _reference_scale(material, self.reference_material)
+            self._unit_dual = dual_material(d, self.reference_material,
+                                            ScaledMaterial([(1.0, self.reference_material)]),
+                                            out=self._unit_dual, name=f'{self.name}-unit-material')
+            if self.dual_material is None or isinstance(self.dual_material, ScaledMaterial):
+                self.dual_material = d.get_material_data_size_field_mugrid(name=f'{self.name}-material')
+            return
+        self._unit_dual = self._scale = None
+        out = None if isinstance(self.dual_material, ScaledMaterial) else self.dual_material
+        self.dual_material = dual_material(d, self.reference_material, material, out=out,
+                                           name=f'{self.name}-material')
 
     def apply(self, r, z):
+        d = self.discretization
         work_1, work_2 = self._work
         self.green.apply(r, work_1)
-        self.discretization.apply_system_matrix_mugrid(material_data_field=self.dual_material,
-                                                       input_field_inxyz=work_1, output_field_inxyz=work_2,
-                                                       formulation=self.formulation)
+        if self._scale is not None:                 # adapted grid, C = s C_ref: D_1 / s of the current scale
+            self.dual_material.s[...] = self._unit_dual.s / ScaledMaterial._scale_array(self._scale)
+        with d.regular_grid():                      # on an adapted grid the dual of C~ is a tangent of the regular grid
+            d.apply_system_matrix_mugrid(material_data_field=self.dual_material, input_field_inxyz=work_1,
+                                         output_field_inxyz=work_2, formulation=self.formulation)
         self.green.apply(work_2, z)
 
 
@@ -243,6 +268,23 @@ def from_mandel(M, dim):
     return C
 
 
+def _reference_scale(material, reference_material):
+    """the scale s of a ScaledMaterial s(x) C_ref (one term with the reference tensor)"""
+    if len(material.terms) != 1 or not np.allclose(tensor_operations.to_host(material.terms[0][1]),
+                                                   reference_material):
+        raise ValueError('dual_material: a ScaledMaterial must be s(x) C_ref (one term with the reference)')
+    return material.terms[0][0]
+
+
+def _pointwise_inverse(C, elasticity, xp):
+    """``C^-1`` at every point of the material array ``C`` (``[d, d(, d, d), ...]``): conductivity ``A^-1``,
+    elasticity the inverse on the symmetric strains (Mandel)."""
+    if not elasticity:                                       # conductivity: A_ij[...]
+        return xp.moveaxis(xp.linalg.inv(xp.moveaxis(C, (0, 1), (-2, -1))), (-2, -1), (0, 1))
+    M = xp.moveaxis(to_mandel(C), (0, 1), (-2, -1))
+    return from_mandel(xp.moveaxis(xp.linalg.inv(M), (-2, -1), (0, 1)), C.shape[0])
+
+
 def dual_material(discretization, reference_material, material, out=None, name='dual-material'):
     """
     The dual material ``C_ref C(x)^-1 C_ref``.
@@ -252,25 +294,46 @@ def dual_material(discretization, reference_material, material, out=None, name='
     * conductivity field ``A_ij``: ``A_ref A^-1 A_ref`` pointwise.
     * elasticity field ``C_ijkl``: pointwise on the symmetric strains (Mandel), 2D and 3D.
 
+    Adapted grid (``discretization.grid.is_adapted``): the dual of the pulled-back tangent ``C~ = J F^-1 C F^-T``,
+
+        ``C_ref S~ C_ref``  with the pulled-back compliance  ``S~ = F^T C^-1 F / J``
+
+    (:meth:`muFFTTO.grids.AdaptedGrid.pull_back_compliance`, ``C^-1`` as above), a full field of the current
+    material (also for a ScaledMaterial). It is a tangent of the regular grid: apply it inside
+    ``discretization.regular_grid()``, as :class:`Dual` does. For ``F = I`` it is the dual material above.
+
     ``out``: the field to write a full-field result into (default: a new field ``name``).
     """
+    adapted = discretization.grid.is_adapted
     if isinstance(material, ScaledMaterial):
-        if len(material.terms) != 1 or not np.allclose(tensor_operations.to_host(material.terms[0][1]),
-                                                       reference_material):
-            raise ValueError('dual_material: a ScaledMaterial must be s(x) C_ref (one term with the reference)')
-        scale = material.terms[0][0]
-        return ScaledMaterial([(lambda: 1.0 / ScaledMaterial._scale_array(scale), reference_material)])
-    xp = tensor_operations.get_array_module(material.s)
+        scale = _reference_scale(material, reference_material)
+        if not adapted:
+            return ScaledMaterial([(lambda: 1.0 / ScaledMaterial._scale_array(scale), reference_material)])
     if out is None:
         out = discretization.get_material_data_size_field_mugrid(name=name)
+    xp = tensor_operations.get_array_module(out.s)
     reference = xp.asarray(reference_material)
-    C = material.s
-    if reference.ndim == 2:                                  # conductivity: A_ij[q, x, y(, z)]
-        A = xp.moveaxis(C, (0, 1), (-2, -1))
-        out.s[...] = xp.moveaxis(reference @ xp.linalg.inv(A) @ reference, (-2, -1), (0, 1))
+    if not adapted:
+        C = material.s
+        if reference.ndim == 2:                              # conductivity: A_ij[q, x, y(, z)]
+            A = xp.moveaxis(C, (0, 1), (-2, -1))
+            out.s[...] = xp.moveaxis(reference @ xp.linalg.inv(A) @ reference, (-2, -1), (0, 1))
+            return out
+        M_ref = to_mandel(reference)
+        M = xp.moveaxis(to_mandel(C), (0, 1), (-2, -1))
+        out.s[...] = from_mandel(xp.moveaxis(M_ref @ xp.linalg.inv(M) @ M_ref, (-2, -1), (0, 1)), reference.shape[0])
         return out
-    dim = discretization.domain_dimension
-    M_ref = to_mandel(reference)
-    M = xp.moveaxis(to_mandel(C), (0, 1), (-2, -1))
-    out.s[...] = from_mandel(xp.moveaxis(M_ref @ xp.linalg.inv(M) @ M_ref, (-2, -1), (0, 1)), dim)
+
+    # adapted grid: the compliance C^-1 (written into out), pulled back, between two C_ref
+    if isinstance(material, ScaledMaterial):                 # C = s C_ref: C^-1 = C_ref^-1 / s
+        spatial = (np.newaxis,) * (out.s.ndim - reference.ndim)
+        out.s[...] = _pointwise_inverse(reference, reference.ndim == 4, xp)[(Ellipsis,) + spatial]
+        out.s[...] /= xp.asarray(ScaledMaterial._scale_array(scale))
+    else:
+        out.s[...] = _pointwise_inverse(material.s, reference.ndim == 4, xp)
+    S = discretization.grid.pull_back_compliance(out, name=f'{name}-pulled-back-compliance').s
+    if reference.ndim == 2:
+        out.s[...] = xp.einsum('ia,abq...,bj->ijq...', reference, S, reference)
+    else:
+        out.s[...] = xp.einsum('ijab,abcdq...,cdkl->ijklq...', reference, S, reference)
     return out

@@ -12,7 +12,10 @@
 * finite strain (Neo-Hookean, first Piola-Kirchhoff stress): patch test, the tangent is the derivative of the
   residual, Newton on the interface-fitted grid;
 * coordinates, two discretizations on one grid and unsupported operators;
-* CPU = GPU and serial = 2 MPI ranks.
+* preconditioners: Green, Jacobi, Green-Jacobi, Dual and the multigrid solve the cell problem on an interface-fitted
+  grid; the dual and the multigrid of a new adapted grid are those of the regular grid; the pulled-back compliance
+  inverts the pulled-back tangent; the multigrid's fine operator is the physical K and its cycle is SPD;
+* CPU = GPU and serial = 2 MPI ranks (also the multigrid with its coarse levels agglomerated on rank 0).
 """
 import json
 import os
@@ -25,6 +28,7 @@ import pytest
 from mpi4py import MPI
 
 from muFFTTO import domain, grid_adaptation, grids, material_models, preconditioners, solvers, solvers_nonlinear
+from muFFTTO.material_data import ScaledMaterial
 from muFFTTO.tensor_operations import to_host
 
 try:
@@ -591,7 +595,7 @@ def test_moved_vertex_phase_and_invalid_grid():
 
 
 def test_unsupported_operators_raise():
-    from muFFTTO import multigrid, sparse_assembly
+    from muFFTTO import sparse_assembly
     disc = make_mapped('elasticity', 'bilinear_rectangle', (8, 8), smooth_map(SIZES[:2]))
     u = disc.get_unknown_size_field(name='u')
     hessian = disc.get_displacement_hessian_size_field(name='hessian')
@@ -600,9 +604,212 @@ def test_unsupported_operators_raise():
     with pytest.raises(NotImplementedError):
         sparse_assembly.SparseAssembly(disc)
     with pytest.raises(NotImplementedError):
-        multigrid.Multigrid(disc, isotropic(2))
-    with pytest.raises(NotImplementedError):
         make('elasticity', 'trilinear_hexahedron_1Q_hg', (4, 4, 4), grid='adapted')
+
+
+# ---------------------------------------------------------------------------
+# preconditioners: Green, Jacobi, Green-Jacobi, Dual, multigrid
+# ---------------------------------------------------------------------------
+C_0 = {'elasticity': material_models.get_elastic_material_tensor(dim=2, K=1.0, mu=0.5, kind='linear'),
+       'conductivity': np.eye(2)}
+
+
+def fitted_grid(problem, nb_pixels=(32, 32), contrast=100.0, device='cpu'):
+    """The zecevic grid of a circular inclusion (bilinear rectangles) and the material s C_0 (ScaledMaterial), s =
+    contrast in the inclusion and 1 in the matrix."""
+    disc = make(problem, 'bilinear_rectangle', nb_pixels, grid='adapted', device=device)
+    x, phase = grid_adaptation.zecevic(disc, geometry='circle_inclusion', verbose=False)
+    disc.grid.set_grid_deformation(x, phase=phase)
+    s = disc.get_quad_field_scalar(name='s')
+    xp = cupy if device == 'gpu' else np
+    s.s[0, 0] = xp.where(disc.grid.phase == 1, contrast, 1.0)[None]
+    return disc, ScaledMaterial([(s, C_0[problem])])
+
+
+def solve_cell_problem(disc, material, M, tol=1e-10):
+    """CG for one macroscopic gradient; returns the iterations and <sigma>."""
+    formulation = 'small_strain' if disc.cell.problem_type == 'elasticity' else None
+    E = disc.get_gradient_size_field(name='E')
+    disc.get_macro_gradient_field_mugrid(np.array([[1.0, 0.3], [0.3, -0.5]])[:E.s.shape[0]], E)
+    rhs = disc.get_unknown_size_field(name='rhs')
+    disc.get_rhs_mugrid(material, E, rhs)
+    u = disc.get_unknown_size_field(name='u')
+    u.s[...] = 0.0
+
+    def hessp(v, Kv):
+        disc.apply_system_matrix_mugrid(material, v, Kv, formulation=formulation)
+
+    _, info = solvers.conjugate_gradients(disc.communicator, disc.field_collection, hessp, rhs, u, M, tol=tol,
+                                          maxiter=5000)
+    assert info['converged']
+    return info['iterations'], disc.get_homogenized_stress_mugrid(material, u, E, formulation=formulation)
+
+
+def unit_preconditioner(r, z):
+    z.s[...] = r.s
+
+
+@pytest.mark.parametrize('problem', ['elasticity', 'conductivity'])
+def test_all_preconditioners_solve_on_fitted_grid(problem):
+    """All five preconditioners (the multigrid: elasticity) give the same solution on an interface-fitted grid
+    (J from 0.03 to 2.4, contrast 100), each with far fewer CG iterations than none."""
+    from muFFTTO import multigrid
+    disc, material = fitted_grid(problem)
+    formulation = 'small_strain' if problem == 'elasticity' else None
+    unit = preconditioners.isotropic_identity(2) if problem == 'elasticity' else np.eye(2)
+    candidates = {'Green': preconditioners.Green(disc, 100.0 * C_0[problem], formulation=formulation),
+                  'Jacobi': preconditioners.Jacobi(disc, material, formulation=formulation),
+                  'Green-Jacobi': preconditioners.GreenJacobi(disc, unit, material, formulation=formulation),
+                  'Dual': preconditioners.Dual(disc, C_0[problem], material, formulation=formulation)}
+    if problem == 'elasticity':
+        mg = multigrid.Multigrid(disc, C_0[problem])
+        mg.scale.s[...] = material.terms[0][0].s
+        mg.setup()
+        candidates['multigrid'] = mg
+    iterations, reference = solve_cell_problem(disc, material, unit_preconditioner)
+    for name, M in candidates.items():
+        iterations_M, stress = solve_cell_problem(disc, material, M.apply)
+        np.testing.assert_allclose(stress, reference, rtol=1e-7, atol=1e-7 * np.abs(reference).max(), err_msg=name)
+        assert iterations_M < 0.6 * iterations, (name, iterations_M, iterations)
+    if problem == 'elasticity':
+        assert solve_cell_problem(disc, material, mg.apply)[0] < 60
+
+
+def dual_applied(disc, material, problem, seed=3):
+    formulation = 'small_strain' if problem == 'elasticity' else None
+    r = disc.get_unknown_size_field(name='r')
+    r.s[...] = np.random.default_rng(seed).normal(size=r.s.shape)
+    z = disc.get_unknown_size_field(name='z')
+    preconditioners.Dual(disc, C_0[problem], material, formulation=formulation).apply(r, z)
+    return z.s.copy()
+
+
+@pytest.mark.parametrize('problem', ['elasticity', 'conductivity'])
+@pytest.mark.parametrize('element', ['linear_triangles', 'bilinear_rectangle'])
+def test_dual_on_new_adapted_grid_is_the_regular_dual(problem, element):
+    """F = I: the dual of the pulled-back tangent is the dual material of the regular grid (full field and
+    ScaledMaterial)."""
+    results = {}
+    for grid in ('regular', 'adapted'):
+        disc = make(problem, element, (8, 6), grid=grid)
+        s = disc.get_quad_field_scalar(name='s')
+        s.s[...] = np.random.default_rng(5).uniform(0.1, 1.0, size=s.s.shape)
+        results[grid] = (dual_applied(disc, random_material(disc), problem),
+                         dual_applied(disc, ScaledMaterial([(s, C_0[problem])]), problem))
+    for regular, adapted in zip(results['regular'], results['adapted']):
+        np.testing.assert_allclose(adapted, regular, rtol=0, atol=1e-13 * np.abs(regular).max())
+
+
+def test_dual_follows_the_scale_on_adapted_grid():
+    """Dual of s C_ref on an adapted grid: a new scale is used at the next application, without an update; a full
+    field is the same preconditioner."""
+    disc = make_mapped('elasticity', 'bilinear_rectangle', (8, 6), smooth_map(SIZES[:2]))
+    s = disc.get_quad_field_scalar(name='s')
+    s.s[...] = 1.0
+    material = ScaledMaterial([(s, C_0['elasticity'])])
+    dual = preconditioners.Dual(disc, C_0['elasticity'], material, formulation='small_strain', name='dual-scaled')
+    s.s[...] = np.random.default_rng(6).uniform(0.1, 1.0, size=s.s.shape)
+    r = disc.get_unknown_size_field(name='r')
+    r.s[...] = np.random.default_rng(3).normal(size=r.s.shape)
+    z = disc.get_unknown_size_field(name='z')
+    dual.apply(r, z)
+    C = disc.get_material_data_size_field_mugrid(name='C_full')
+    C.s[...] = C_0['elasticity'][..., None, None, None] * s.s[0, 0][None, None, None, None]
+    np.testing.assert_allclose(z.s, dual_applied(disc, C, 'elasticity'), rtol=1e-12, atol=1e-13 * np.abs(z.s).max())
+
+
+@pytest.mark.parametrize('element, nb_pixels', [('linear_triangles', (8, 6)), ('bilinear_rectangle', (8, 6)),
+                                                ('trilinear_hexahedron', (4, 4, 6))])
+@pytest.mark.parametrize('problem', ['elasticity', 'conductivity'])
+def test_pull_back_compliance_inverts_the_pulled_back_tangent(problem, element, nb_pixels):
+    """S~ = F^T C^-1 F / J is the inverse of C~ = J F^-1 C F^-T (conductivity) or a generalised inverse,
+    C~ S~ C~ = C~, with the symmetric-strain inverse of C (elasticity); the pull-back of s C_0 (ScaledMaterial)
+    equals that of its field."""
+    dim = len(nb_pixels)
+    disc = make_mapped(problem, element, nb_pixels, smooth_map(SIZES[:dim]))
+    C = random_material(disc)
+    C_tilde = disc.grid.pull_back_tangent(C, name='C_tilde').s
+    compliance = disc.get_material_data_size_field_mugrid(name='compliance')
+    compliance.s[...] = preconditioners._pointwise_inverse(C.s, problem == 'elasticity', np)
+    S_tilde = disc.grid.pull_back_compliance(compliance, name='S_tilde').s
+    n = dim ** 2 if problem == 'elasticity' else dim
+    spatial = C_tilde.shape[4:] if problem == 'elasticity' else C_tilde.shape[2:]
+    as_matrices = (lambda T: np.moveaxis(T.reshape((n, n) + spatial), (0, 1), (-2, -1)))
+    A, S = as_matrices(C_tilde), as_matrices(S_tilde)
+    if problem == 'conductivity':
+        np.testing.assert_allclose(A @ S, np.broadcast_to(np.eye(n), A.shape), atol=1e-12)
+    else:
+        np.testing.assert_allclose(A @ S @ A, A, atol=1e-12 * np.abs(A).max())
+
+    s = disc.get_quad_field_scalar(name='s')
+    s.s[...] = np.random.default_rng(2).uniform(0.5, 2.0, size=s.s.shape)
+    tensor = C_0[problem] if dim == 2 else (isotropic(3) if problem == 'elasticity' else np.eye(3))
+    field = disc.get_material_data_size_field_mugrid(name='C_field')
+    field.s[...] = tensor[(...,) + (None,) * (dim + 1)] * s.s[0, 0]
+    scaled = disc.grid.pull_back_tangent(ScaledMaterial([(s, tensor)]), name='scaled').s.copy()
+    np.testing.assert_allclose(scaled, disc.grid.pull_back_tangent(field, name='field').s, rtol=1e-14,
+                               atol=1e-14 * np.abs(scaled).max())
+
+
+def multigrid_cycle(disc, scale, seed=0, **kwargs):
+    from muFFTTO import multigrid
+    mg = multigrid.Multigrid(disc, C_0['elasticity'], **kwargs)
+    mg.scale.s[...] = scale
+    mg.setup()
+    r, z = disc.get_unknown_size_field(name='r'), disc.get_unknown_size_field(name='z')
+    r.s[...] = np.random.default_rng(seed).standard_normal(r.s.shape)
+    mg.apply(r, z)
+    return mg, z.s.copy()
+
+
+@pytest.mark.parametrize('element', ['linear_triangles', 'bilinear_rectangle'])
+def test_multigrid_on_new_adapted_grid_is_the_regular_multigrid(element):
+    """F = I: the levels with the pulled-back tangent give the cycle of the scale-based levels (lmax='power')."""
+    regular_disc = make('elasticity', element, (16, 16))
+    scale = 10.0 ** np.random.default_rng(3).uniform(-3, 0, size=regular_disc.get_quad_field_scalar(name='s').s.shape)
+    mg, regular = multigrid_cycle(regular_disc, scale, lmax='power')
+    assert not mg.tensor_material
+    mg, adapted = multigrid_cycle(make('elasticity', element, (16, 16), grid='adapted'), scale)
+    assert mg.tensor_material and len(mg.levels) == 3
+    np.testing.assert_allclose(adapted, regular, rtol=0, atol=1e-13 * np.abs(regular).max())
+
+
+@pytest.mark.parametrize('element', ['linear_triangles', 'bilinear_rectangle'])
+def test_multigrid_on_adapted_grid_is_spd_with_the_physical_operator(element):
+    """On a mapped grid the fine operator of the multigrid is the system matrix of the physical grid, and the
+    cycle is symmetric positive definite on the zero-mean vectors."""
+    disc = make_mapped('elasticity', element, (16, 16), smooth_map(SIZES[:2]))
+    rng = np.random.default_rng(4)
+    scale = 10.0 ** rng.uniform(-2, 0, size=disc.get_quad_field_scalar(name='s').s.shape)
+    mg, _ = multigrid_cycle(disc, scale)
+    u, Ku, Ku_mg = (disc.get_unknown_size_field(name=name) for name in ('u', 'Ku', 'Ku_mg'))
+    u.s[...] = rng.standard_normal(u.s.shape)
+    disc.apply_system_matrix_mugrid(mg.material, u, Ku, formulation='small_strain')
+    mg.apply_K(u, Ku_mg)
+    np.testing.assert_allclose(Ku_mg.s, Ku.s, rtol=0, atol=1e-12 * np.abs(Ku.s).max())
+
+    r, z = disc.get_unknown_size_field(name='r'), disc.get_unknown_size_field(name='z')
+    vectors = [rng.standard_normal(r.s.shape) for _ in range(2)]
+    vectors = [v - v.mean(axis=(2, 3), keepdims=True) for v in vectors]
+    images = []
+    for v in vectors:
+        r.s[...] = v
+        mg.apply(r, z)
+        images.append(z.s.copy())
+    a, b = vectors
+    Ma, Mb = images
+    assert np.sum(b * Ma) == pytest.approx(np.sum(a * Mb), rel=1e-9)
+    assert np.sum(a * Ma) > 0 and np.sum(b * Mb) > 0
+
+
+def test_multigrid_options_on_adapted_grids():
+    from muFFTTO import multigrid
+    disc = make('elasticity', 'bilinear_rectangle', (8, 8), grid='adapted')
+    for options in ({'lmax': 'bound'}, {'precision': 'single'}):
+        with pytest.raises(NotImplementedError):
+            multigrid.Multigrid(disc, C_0['elasticity'], **options)
+    with pytest.raises(NotImplementedError):
+        multigrid.Multigrid(make('elasticity', 'biquadratic_rectangle', (8, 8), grid='adapted'), C_0['elasticity'])
 
 
 # ---------------------------------------------------------------------------
@@ -628,8 +835,29 @@ def test_cpu_and_gpu_agree(element, nb_pixels):
         np.testing.assert_allclose(gpu, cpu, rtol=1e-12, atol=1e-12 * np.max(np.abs(cpu)))
 
 
+@pytest.mark.skipif(not HAS_GPU, reason='no GPU')
+def test_dual_and_multigrid_cpu_and_gpu_agree():
+    from muFFTTO import multigrid
+    results = {}
+    for device in ('cpu', 'gpu'):
+        disc, material = fitted_grid('elasticity', nb_pixels=(16, 16), device=device)
+        xp = cupy if device == 'gpu' else np
+        r, z = disc.get_unknown_size_field(name='r'), disc.get_unknown_size_field(name='z')
+        r.s[...] = xp.asarray(np.random.default_rng(3).normal(size=r.s.shape))
+        preconditioners.Dual(disc, C_0['elasticity'], material, formulation='small_strain').apply(r, z)
+        dual = to_host(z.s).copy()
+        mg = multigrid.Multigrid(disc, C_0['elasticity'])
+        mg.scale.s[...] = material.terms[0][0].s
+        mg.setup()
+        mg.apply(r, z)
+        results[device] = (dual, to_host(z.s).copy())
+    for cpu, gpu in zip(results['cpu'], results['gpu']):
+        np.testing.assert_allclose(gpu, cpu, rtol=0, atol=1e-11 * np.max(np.abs(cpu)))
+
+
 def compute_reference_values():
-    """Effective tangents on a mapped and on an adapted grid (the same numbers on any number of ranks)."""
+    """Effective tangents on a mapped and on an adapted grid, the solution with the multigrid (agglomerated on rank
+    0 on 2 ranks) and with the dual preconditioner (the same numbers on any number of ranks)."""
     disc = make_mapped('elasticity', 'bilinear_rectangle', (8, 8), smooth_map(SIZES[:2]))
     C = disc.get_material_data_size_field_mugrid(name='C')    # a function of the global position: rank independent
     lam = 1.0 + 0.5 * np.sin(2 * np.pi * np.asarray(disc.fft.coords)[0])                 # [x, y]
@@ -644,7 +872,18 @@ def compute_reference_values():
     C = disc.get_material_data_size_field_mugrid(name='C')
     C.s[...] = np.eye(2)[:, :, None, None, None] * np.where(disc.grid.phase == 1, 10.0, 1.0)[None, None, None]
     A_adapted = effective_tangent(disc, C, np.eye(2), None)
-    return {'C_mapped': C_mapped.tolist(), 'A_adapted': A_adapted.tolist()}
+
+    from muFFTTO import multigrid
+    disc, material = fitted_grid('elasticity')
+    mg = multigrid.Multigrid(disc, C_0['elasticity'])
+    mg.scale.s[...] = material.terms[0][0].s
+    mg.setup()
+    sigma_multigrid = solve_cell_problem(disc, material, mg.apply)[1]
+    dual = preconditioners.Dual(disc, C_0['elasticity'], material, formulation='small_strain')
+    sigma_dual = solve_cell_problem(disc, material, dual.apply)[1]
+    return {'C_mapped': C_mapped.tolist(), 'A_adapted': A_adapted.tolist(),
+            'sigma_multigrid': np.asarray(sigma_multigrid).tolist(), 'sigma_dual': np.asarray(sigma_dual).tolist(),
+            'tail': mg.tail is not None}
 
 
 @pytest.mark.skipif(MPI.COMM_WORLD.size > 1, reason='driver test: it spawns its own mpirun, run it without mpirun')
@@ -665,8 +904,9 @@ def test_serial_and_mpi_give_the_same_results(tmp_path):
                              env=environment, capture_output=True, text=True)
         assert run.returncode == 0, f'mpirun -n {nb_ranks} failed:\n{run.stdout}\n{run.stderr}'
         results[nb_ranks] = json.loads(output.read_text())
-    for name in ('C_mapped', 'A_adapted'):
+    for name in ('C_mapped', 'A_adapted', 'sigma_multigrid', 'sigma_dual'):
         np.testing.assert_allclose(results[2][name], results[1][name], rtol=1e-9, atol=1e-11)
+    assert results[2]['tail'] and not results[1]['tail']          # 2 ranks: the coarse levels on rank 0
 
 
 if __name__ == '__main__':

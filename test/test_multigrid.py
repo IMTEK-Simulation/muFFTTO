@@ -8,8 +8,8 @@ from muFFTTO import domain, material_models, multigrid
 
 C_0 = {2: material_models.get_elastic_material_tensor(dim=2, K=1.0, mu=0.5, kind='linear'),
        3: material_models.get_elastic_material_tensor(dim=3, K=1.0, mu=0.5, kind='linear')}
-NB_QUAD = {'linear_triangles': 2, 'trilinear_hexahedron': 8, 'trilinear_hexahedron_1Q_hg': 1, 'fused': 1,
-           'fused_single': 1}
+NB_QUAD = {'linear_triangles': 2, 'bilinear_rectangle': 4, 'trilinear_hexahedron': 8, 'trilinear_hexahedron_1Q_hg': 1,
+           'fused': 1, 'fused_single': 1}
 
 
 FUSED = {'fused': ('fused', 'double'), 'fused_single': ('fused', 'single')}     # pseudo elements of the test cases
@@ -42,8 +42,8 @@ def cycle(disc, mg, r_array):
     return np.array(z.s)
 
 
-CASES = [('linear_triangles', 16, 2), ('trilinear_hexahedron', 8, 3), ('trilinear_hexahedron_1Q_hg', 8, 3),
-         ('fused', 8, 3), ('fused_single', 8, 3)]
+CASES = [('linear_triangles', 16, 2), ('bilinear_rectangle', 16, 2), ('trilinear_hexahedron', 8, 3),
+         ('trilinear_hexahedron_1Q_hg', 8, 3), ('fused', 8, 3), ('fused_single', 8, 3)]
 
 
 @pytest.mark.parametrize('element, N, dim', CASES)

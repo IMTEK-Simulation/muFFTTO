@@ -76,6 +76,8 @@ the PyPI Open MPI; `export OMPI_MCA_pml=ob1` silences it.
 | `topology_optimization_conductivity.py` | Topology optimization for thermal conductivity problems |
 | `solvers.py` | Preconditioned conjugate gradient (PCG) and Adam optimizer for solving linear systems and optimization problems |
 | `solvers_nonlinear.py` | Nonlinear solver implementations for advanced optimization |
+| `preconditioners.py` | Green, Jacobi, Green-Jacobi and Dual preconditioners for CG (regular and adapted grids) |
+| `multigrid.py` | Geometric multigrid V-cycle preconditioner for elasticity (MPI, GPU; regular and adapted grids) |
 | `discretization_library.py` | Shape function gradient matrices for various element types (linear triangles, bilinear rectangles, trilinear hexahedra) |
 | `material_models.py` | Abstract base classes and implementations for material constitutive models |
 | `geometry.py` | Periodic microstructure geometries: composable shapes, phase fields and named geometries (MPI-parallel) |
@@ -114,7 +116,7 @@ The `examples/` directory contains working examples organized by topic:
 
 **Adapted Grids** (`examples/grid_adaptation/`)
 - Interface-fitted grids (`grid='adapted'`, `grid_adaptation.zecevic` / `snap`) against a fine regular grid; grids
-  deformed by an analytic map
+  deformed by an analytic map; the five preconditioners (Green, Jacobi, Green-Jacobi, Dual, multigrid) on a fitted grid
 
 **Internal Contact** (`examples/internal_contact/`)
 - Contact mechanics and third-medium interaction problems

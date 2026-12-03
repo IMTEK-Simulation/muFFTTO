@@ -22,8 +22,8 @@ Grids N, N/2, ..., ``n_coarsest`` (N = n_coarsest * 2^k).
 ``P``      multilinear interpolation of the nested nodal spaces, ``R = P^T`` (``muGrid.GridTransfer``)
 ``A_H``    re-discretisation: the muFFTTO stiffness on the coarse grid with the material averaged over the fine
            voxels. 3D hexahedra: the Gauss point in octant (i, j, k) of a coarse voxel takes the mean scale of the
-           fine voxel (2I+i, 2J+j, 2K+k). 2D linear triangles: the mean over the four fine triangles of a coarse
-           triangle (this is the exact Galerkin operator P^T A_h P).
+           fine voxel (2I+i, 2J+j, 2K+k); 2D bilinear rectangles the same with quadrants. 2D linear triangles: the
+           mean over the four fine triangles of a coarse triangle (this is the exact Galerkin operator P^T A_h P).
            One-point hexahedra (``trilinear_hexahedron_1Q``, ``_1Q_hg``) are used on the fine level only; all coarse
            levels are fully integrated, so they carry no hourglass modes.
 smoother   ``degree`` Chebyshev steps in D^-1 A on [lambda_max / alpha, lambda_max], D = diag(A);
@@ -33,6 +33,14 @@ smoother   ``degree`` Chebyshev steps in D^-1 A on [lambda_max / alpha, lambda_m
 coarsest   exact: dense pseudo-inverse of the ``n_coarsest`` grid operator
 
 The cycle is a fixed SPD operator, so it plugs into CG with any stopping test.
+
+Adapted grids
+-------------
+On a discretization with ``grid='adapted'`` (:mod:`muFFTTO.grids`) the levels hold a full tangent field instead of
+the scale: the fine level the pulled-back tangent ``C~ = J F^-1 (s C_0) F^-T`` of the regular grid (its stiffness is
+the system matrix of the physical grid), the coarse levels -- regular grids -- the average of ``C~`` by the rules
+above. The usage is the same (write ``scale``, call ``setup``); ``lambda_max`` comes from the power iteration
+(the bound needs the material ``s C_0``). Not with the fused operator, single precision or one-point coarse levels.
 
 Usage
 -----
@@ -186,18 +194,30 @@ class Level:
     The operator ``A`` is either muFFTTO's stencil pipeline of the level's element (gradient, material, divergence,
     hourglass control), or -- ``fused=True`` -- muGrid's ``IsotropicStiffnessOperator`` for trilinear hexahedra with
     one material value per voxel: one kernel, no quadrature-point fields, in double or single precision (``dtype``).
+
+    ``tensor=True``: the material is a full tangent field ``material`` (``[d, d, d, d, q, x, y(, z)]``, written by
+    the multigrid) instead of ``s C_0``. The operator always uses the operators of the regular grid; on an adapted
+    grid the multigrid writes the pulled-back tangent into it.
     """
 
-    def __init__(self, discretization, C_0, index, own_solution_fields=True, fused=False, dtype=np.float64):
+    TENSOR_FIELD = 'mg_tensor'
+
+    def __init__(self, discretization, C_0, index, own_solution_fields=True, fused=False, dtype=np.float64,
+                 tensor=False):
         self.disc = discretization
         self.index = index
         self.dim = discretization.domain_dimension
         self.fused = fused
+        self.tensor = tensor
         self.dtype = np.dtype(dtype)
         self._suffix = '' if self.dtype == np.float64 else '_f32'      # fields of both precisions may coexist
         collection = discretization.field_collection
         self.scale = collection.real_field('mg_scale' + self._suffix, (1, 1), 'quad_points', dtype=self.dtype)
-        if fused:
+        if tensor:
+            assert not fused and self.dtype == np.float64, 'the tensor material needs the double-precision stencils'
+            self.material = discretization.get_material_data_size_field_mugrid(name=self.TENSOR_FIELD)
+            self.stress = discretization.get_gradient_size_field(name='grad_field_temporary')   # the shared scratch
+        elif fused:
             lam_0, mu_0 = float(C_0[0, 0, 1, 1]), float(C_0[0, 1, 0, 1])
             identity = np.eye(self.dim)
             isotropic = (lam_0 * np.einsum('ij,kl->ijkl', identity, identity) + mu_0 * (
@@ -246,7 +266,8 @@ class Level:
         Fused: one kernel after the ghost exchange of x.  Stencils: B^T W s C_0 : B x (+ hourglass control), as
         ``Discretization.apply_system_matrix_mugrid`` for small strains, with the three ghost exchanges the
         stencils need (x, the stress, the hourglass strain) instead of six or seven. Under MPI every exchange is a
-        message, and the cycle applies A ten times per iteration."""
+        message, and the cycle applies A ten times per iteration. Tensor material: B^T W C~ : B x (the operators of
+        the regular grid, the full gradient)."""
         disc = self.disc
         disc.fft.communicate_ghosts(x)
         if self.fused:
@@ -269,8 +290,9 @@ class Multigrid:
     Parameters
     ----------
     discretization : muFFTTO.domain.Discretization
-        The fine grid (elasticity; ``linear_triangles`` in 2D, ``trilinear_hexahedron`` / ``_1Q`` / ``_1Q_hg`` in
-        3D). The multigrid allocates its fine-level fields in its field collection and shares its scratch fields.
+        The fine grid (elasticity; ``linear_triangles`` or ``bilinear_rectangle`` in 2D, ``trilinear_hexahedron`` /
+        ``_1Q`` / ``_1Q_hg`` in 3D), a regular or an adapted grid (see the module docstring). The multigrid
+        allocates its fine-level fields in its field collection and shares its scratch fields.
     C_0 : ndarray [d, d, d, d]
         The constant tensor of the material ``A = s(x) C_0``.
     degree : int
@@ -301,11 +323,15 @@ class Multigrid:
     n_agglomerate : int
         MPI only: grids of this size and coarser are solved on rank 0 (serial multigrid on its device). On small
         grids a ghost exchange is pure message latency; 16 keeps every distributed level at 32^3 or larger.
-    lmax : {'bound', 'power'}
-        Upper end of the smoothing interval. 'bound' (default): the guaranteed bound max over the local pieces of
-        lambda_max(D_e^-1 A_e) (:meth:`_lmax_bound`) -- valid for any design and contrast because the level material
-        is s C_0 with s >= 0 (checked at every setup); computed once per kind of level, no iterations. 'power':
-        power-iteration estimate times 1.1 (reproduces ``mg_lib`` and runs before 2026-11-16).
+    lmax : {'bound', 'power'}, optional
+        Upper end of the smoothing interval. 'bound' (default on regular grids): the guaranteed bound max over the
+        local pieces of lambda_max(D_e^-1 A_e) (:meth:`_lmax_bound`) -- valid for any design and contrast because
+        the level material is s C_0 with s >= 0 (checked at every setup); computed once per kind of level, no
+        iterations. 'power' (default with a tensor material): power-iteration estimate times 1.1 (reproduces
+        ``mg_lib`` and runs before 2026-11-16).
+    tensor_material : bool, optional
+        Every level holds a full tangent field instead of the scale. Default: on adapted grids (the only use; the
+        agglomerated tail of an MPI run inherits it).
     power_start : callable, optional
         ``power_start(level_index, shape) -> ndarray``: start vector of the power iteration (``lmax='power'``, serial
         runs only; used by the tests to reproduce ``mg_lib``). Default: seeded random numbers per grid plane,
@@ -316,18 +342,27 @@ class Multigrid:
     scale : muGrid Field [1, 1, q, x, y(, z)]
         The fine-level scale ``s`` at the quadrature points: write it, then call :meth:`setup`.
     material : ScaledMaterial
-        ``s C_0`` on the fine level (stencil operator; None for the fused one).
+        ``s C_0`` on the fine level, the material of the system matrix (stencil operator; None for the fused one).
     apply_K : callable
-        ``apply_K(x, Ax)``: the fine-level operator the cycle preconditions, in double precision.
+        ``apply_K(x, Ax)``: the fine-level operator the cycle preconditions, in double precision (on an adapted
+        grid: the system matrix of the physical grid, as ``apply_system_matrix_mugrid`` with ``material``).
     """
 
     def __init__(self, discretization, C_0, degree=2, alpha=30.0, n_coarsest=4, power_start=None,
                  coarse_element=None, coarse_hourglass_eps=None, n_agglomerate=16, operator='stencil',
-                 precision='double', lmax='bound'):
+                 precision='double', lmax=None, tensor_material=None):
+        self.tensor_material = discretization.grid.is_adapted if tensor_material is None else bool(tensor_material)
+        if lmax is None:
+            lmax = 'power' if self.tensor_material else 'bound'
         assert lmax in ('bound', 'power')
-        if discretization.grid.is_adapted:
-            raise NotImplementedError('Multigrid: not implemented on adapted grids yet (needs the full-tensor fine '
-                                      'operator, e.g. a Galerkin hierarchy)')
+        if discretization.nb_nodes_per_pixel != 1:
+            raise NotImplementedError(f'Multigrid: element {discretization.element_type!r} (one node per pixel only)')
+        if self.tensor_material:
+            if operator != 'stencil' or precision != 'double' or lmax != 'power':
+                raise NotImplementedError("Multigrid with a tensor material (adapted grids): operator='stencil', "
+                                          "precision='double' and lmax='power' only")
+            if discretization.hourglass_control is not None or (coarse_element or '').endswith('_hg'):
+                raise NotImplementedError('Multigrid with a tensor material (adapted grids): no hourglass control')
         self.lmax = lmax
         self._lmax_bounds = {}                                  # bound per kind of level (see _lmax_bound)
         self.degree = degree
@@ -352,7 +387,8 @@ class Multigrid:
         fused = operator == 'fused'
         dtype = np.float32 if precision == 'single' else np.float64
         # the operator the cycle preconditions, in double precision, on the caller's fields ...
-        self.fine_operator = Level(discretization, self.C_0, 0, own_solution_fields=False, fused=fused)
+        self.fine_operator = Level(discretization, self.C_0, 0, own_solution_fields=False, fused=fused,
+                                   tensor=self.tensor_material)
         # ... and the fine level of the cycle: the same object, or its single-precision twin with its own x and b
         self.levels = [self.fine_operator if precision == 'double'
                        else Level(discretization, self.C_0, 0, fused=fused, dtype=dtype)]
@@ -371,13 +407,16 @@ class Multigrid:
                 discretization_type='finite_element', element_type=element, communicator=fine.communicator,
                 device=fine.device, low_memory=fine.low_memory,
                 hourglass_eps=self.coarse_hourglass_eps if element.endswith('_hg') else None)
-            self.levels.append(Level(coarse, self.C_0, len(self.levels), fused=fused, dtype=dtype))
+            self.levels.append(Level(coarse, self.C_0, len(self.levels), fused=fused, dtype=dtype,
+                                     tensor=self.tensor_material))
         if self.comm.size > 1:               # the last distributed grid and all coarser ones: serial, on rank 0
             self._build_tail(self.levels[-1].disc)
         for level in self.levels[:-1]:       # the last level is solved exactly (or handed to the tail)
             level.allocate_smoother_fields()
         self.scale = self.fine_operator.scale
         self.material = getattr(self.fine_operator, 'material', None)
+        if self.tensor_material:             # the material of the system matrix; the levels hold tangent fields
+            self.material = ScaledMaterial([(self.scale, self.C_0)])
         self.apply_K = self.fine_operator.apply_K
 
     # ------------------------------------------------------------------ hierarchy construction
@@ -397,7 +436,8 @@ class Multigrid:
                 hourglass_eps=getattr(disc.hourglass_control, 'eps', None))
             self.tail = Multigrid(serial, self.C_0, degree=self.degree, alpha=self.alpha, n_coarsest=self.n_coarsest,
                                   coarse_element=self.coarse_element, coarse_hourglass_eps=self.coarse_hourglass_eps,
-                                  operator=self.operator, precision=self.precision, lmax=self.lmax)
+                                  operator=self.operator, precision=self.precision, lmax=self.lmax,
+                                  tensor_material=self.tensor_material)
             if self.tail.levels[0].x is None:
                 self.tail.levels[0].x = self.tail.levels[0].vector('mg_x')
                 self.tail.levels[0].b = self.tail.levels[0].vector('mg_b')
@@ -421,6 +461,8 @@ class Multigrid:
             if self.mpi.allreduce(local_min, op=MPI.MIN) < 0.0:
                 raise ValueError('Multigrid: the material scale s must be >= 0 everywhere (lambda_max bound)')
         self.fine_operator.update_material()
+        if self.tensor_material and self.fine_operator.disc.grid.is_adapted:     # C~ = J F^-1 (s C_0) F^-T
+            self.fine_operator.disc.grid.pull_back_tangent(self.material, name=Level.TENSOR_FIELD)
         if self.levels[0] is not self.fine_operator:         # single-precision cycle: its copy of the scale
             self.levels[0].scale.s[...] = self.scale.s
             self.levels[0].update_material()
@@ -440,32 +482,49 @@ class Multigrid:
                     lap('power iterations')
         if self.tail is None:
             self._factorise_coarsest()
-        else:
-            scale = self._gather(self.levels[-1].scale)
+        else:                                                # the tail's fine level gets the scale or the tangent
+            material = self._gather(self.levels[-1].material if self.tensor_material else self.levels[-1].scale)
             if self.comm.rank == 0:
-                self.tail.scale.s[...] = tensor_operations.get_array_module(self.tail.scale.s).asarray(scale)
+                target = self.tail.fine_operator.material if self.tensor_material else self.tail.scale
+                target.s[...] = tensor_operations.get_array_module(target.s).asarray(material)
                 self.tail.setup()
         lap('coarse solve / tail')
 
     @staticmethod
     def _coarsen_scale(fine, coarse):
-        """re-discretisation: mean scale of the fine cells of every coarse quadrature point (local on every rank)"""
-        s_fine, s_coarse = fine.scale.s[0, 0], coarse.scale.s[0, 0]
-        if fine.dim == 3:
-            voxel_mean = s_fine[0] if s_fine.shape[0] == 1 else s_fine.mean(axis=0)
-            if s_coarse.shape[0] == 1:                                          # one-point coarse element
-                s_coarse[0] = 0.0
-                for i, j, k in np.ndindex(2, 2, 2):
-                    s_coarse[0] += voxel_mean[i::2, j::2, k::2]
-                s_coarse[0] *= 0.125
-                return
-            for q, (k, j, i) in enumerate(np.ndindex(2, 2, 2)):                 # q = i + 2 j + 4 k
-                s_coarse[q] = voxel_mean[i::2, j::2, k::2]
-        else:                                               # linear triangles: q = 0 lower, q = 1 upper triangle
-            c00, c10 = s_fine[:, 0::2, 0::2], s_fine[:, 1::2, 0::2]
-            c01, c11 = s_fine[:, 0::2, 1::2], s_fine[:, 1::2, 1::2]
-            s_coarse[0] = (c00[0] + c00[1] + c10[0] + c01[0]) / 4
-            s_coarse[1] = (c11[0] + c11[1] + c10[1] + c01[1]) / 4
+        """re-discretisation: the coarse material from the fine one (the scale, or the tangent of a tensor
+        material), local on every rank"""
+        if fine.tensor:
+            Multigrid._coarsen(fine.material.s, coarse.material.s, fine.dim)
+        else:
+            Multigrid._coarsen(fine.scale.s[0, 0], coarse.scale.s[0, 0], fine.dim)
+
+    @staticmethod
+    def _coarsen(s_fine, s_coarse, dim):
+        """mean of the fine cells of every coarse quadrature point; arrays ``[..., q, x, y(, z)]``"""
+        if dim == 2 and s_fine.shape[-3] == 2:              # linear triangles: q = 0 lower, q = 1 upper triangle
+            c00, c10 = s_fine[..., 0::2, 0::2], s_fine[..., 1::2, 0::2]
+            c01, c11 = s_fine[..., 0::2, 1::2], s_fine[..., 1::2, 1::2]
+            s_coarse[..., 0, :, :] = (c00[..., 0, :, :] + c00[..., 1, :, :] + c10[..., 0, :, :] + c01[..., 0, :, :]) / 4
+            s_coarse[..., 1, :, :] = (c11[..., 0, :, :] + c11[..., 1, :, :] + c10[..., 1, :, :] + c01[..., 1, :, :]) / 4
+            return
+        # hexahedra (3D), bilinear rectangles (2D): the Gauss point in octant / quadrant (i, j(, k)) of a coarse cell,
+        # q = i + 2 j (+ 4 k), takes the mean over the fine cell (2I+i, 2J+j(, 2K+k))
+        points = (slice(None),) * dim
+        q_axis = -dim - 1
+        cell_mean = s_fine[(Ellipsis, 0) + points] if s_fine.shape[q_axis] == 1 else s_fine.mean(axis=q_axis)
+
+        def child(offset):
+            return (Ellipsis,) + tuple(slice(o, None, 2) for o in offset)
+
+        if s_coarse.shape[q_axis] == 1:                                         # one-point coarse element
+            s_coarse[(Ellipsis, 0) + points] = 0.0
+            for offset in np.ndindex(*(2,) * dim):
+                s_coarse[(Ellipsis, 0) + points] += cell_mean[child(offset)]
+            s_coarse[(Ellipsis, 0) + points] *= 0.5 ** dim
+            return
+        for q, reversed_offset in enumerate(np.ndindex(*(2,) * dim)):           # q = i + 2 j (+ 4 k): x fastest
+            s_coarse[(Ellipsis, q) + points] = cell_mean[child(reversed_offset[::-1])]
 
     @staticmethod
     def _assemble_inverse_diagonal(level):

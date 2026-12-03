@@ -66,6 +66,7 @@ import itertools
 import numpy as np
 
 from . import tensor_operations
+from .material_data import ScaledMaterial
 from .tensor_operations import quad_point_blocks
 
 
@@ -240,17 +241,47 @@ class AdaptedGrid:
         elasticity    ``C~_iJkL = J F^-1_Jj C_ijkl F^-1_Ll``      (``[dim, dim, dim, dim, q, x, y(, z)]``)
         conductivity  ``A~_IJ   = J F^-1_Ii A_ij  F^-1_Jj``       (``[dim, dim, q, x, y(, z)]``)
 
-        For tools that need the tangent itself (diagonal, sparse assembly, dual preconditioner). ``C~`` has the
-        major symmetry but not the minor ones. Returns a material-size field of the discretization."""
+        For tools that need the tangent itself (diagonal, multigrid, sparse assembly). ``C~`` has the major
+        symmetry but not the minor ones. ``material_data``: a material-size muGrid field or a
+        :class:`muFFTTO.material_data.ScaledMaterial` (``sum_k s_k C_k``, pulled back term by term). Returns a
+        material-size field of the discretization."""
         disc = self.discretization
-        C = material_data.s
         out = disc.get_material_data_size_field_mugrid(name=name)
-        xp = tensor_operations.get_array_module(C)
+        xp = tensor_operations.get_array_module(out.s)
         F_inv, J = self.F_inv.s, self.J.s
-        if C.ndim == F_inv.ndim + 2:                   # elasticity: [i, j, k, l, q, x, y(, z)]
-            out.s[...] = xp.einsum('ijklq...,Jjq...,Llq...,q...->iJkLq...', C, F_inv, F_inv, J)
+        elasticity = out.s.ndim == F_inv.ndim + 2
+        if not isinstance(material_data, ScaledMaterial):
+            pattern = 'ijklq...,Jjq...,Llq...,q...->iJkLq...' if elasticity else 'ijq...,Iiq...,Jjq...,q...->IJq...'
+            out.s[...] = xp.einsum(pattern, material_data.s, F_inv, F_inv, J)
+            return out
+        pattern = 'ijkl,Jjq...,Llq...,q...->iJkLq...' if elasticity else 'ij,Iiq...,Jjq...,q...->IJq...'
+        out.s[...] = 0.0
+        for scale, tensor in material_data.terms:          # constant tensor C_k, scale s_k: J s_k F^-1 C_k F^-T
+            out.s[...] += xp.einsum(pattern, xp.asarray(tensor), F_inv, F_inv,
+                                    J * xp.asarray(ScaledMaterial._scale_array(scale)))
+        return out
+
+    def pull_back_compliance(self, compliance, name='pulled_back_compliance'):
+        """The compliance of the regular grid, the counterpart of :meth:`pull_back_tangent` for fluxes: with the
+        flux of the regular grid ``tau = J sigma F^-T`` (``sigma = tau F^T / J``),
+
+        elasticity    ``S~_iJkL = F_jJ S_ijkl F_lL / J``      (``sigma : S : sigma dx = tau : S~ : tau dX``)
+        conductivity  ``S~_IJ   = F_iI S_ij  F_jJ / J``
+
+        For an invertible tangent ``S = C^-1`` gives ``S~ = C~^-1``; the small-strain compliance (``C^-1`` on the
+        symmetric strains) gives a generalised inverse of ``C~`` (``C~ S~ C~ = C~``). Used by the dual
+        preconditioner. ``compliance``: a material-size muGrid field. Returns a material-size field of the
+        discretization."""
+        disc = self.discretization
+        S = compliance.s
+        out = disc.get_material_data_size_field_mugrid(name=name)
+        xp = tensor_operations.get_array_module(S)
+        F = xp.moveaxis(xp.linalg.inv(xp.moveaxis(self.F_inv.s, (0, 1), (-2, -1))), (-2, -1), (0, 1))
+        J_inv = 1.0 / self.J.s
+        if S.ndim == F.ndim + 2:                       # elasticity: [i, j, k, l, q, x, y(, z)]
+            out.s[...] = xp.einsum('ijklq...,jJq...,lLq...,q...->iJkLq...', S, F, F, J_inv)
         else:                                          # conductivity: [i, j, q, x, y(, z)]
-            out.s[...] = xp.einsum('ijq...,Iiq...,Jjq...,q...->IJq...', C, F_inv, F_inv, J)
+            out.s[...] = xp.einsum('ijq...,iIq...,jJq...,q...->IJq...', S, F, F, J_inv)
         return out
 
     # ------------------------------------------------------------------
