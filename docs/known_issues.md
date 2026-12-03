@@ -50,7 +50,7 @@ Not removed yet.
 
 ## Open: questionable geometry and semantics
 
-- `grid_adaptation_arbitrary.py`:
+- `v0_grid_adaptation_arbitrary.py`:
   - Node coordinates are laid out `(2, Ny, Nx)`, the transpose of the usual `[xy, nx, ny]`.
   - The nearest-edge projection ignores periodicity.
   - `fix_boundary` is unused.

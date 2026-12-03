@@ -18,8 +18,12 @@ Unreleased
     Results on regular grids are bit-identical.
   - The Green preconditioner keeps the operator of the regular grid (`Discretization.regular_grid()`); the Jacobi
     and Green-Jacobi diagonal is that of the physical `K`.
+  - Removed `get_rhs_mugrid_deformed_grid`, `get_homogenized_stress_mugrid_deformed_grid` and
+    `apply_system_matrix_mugrid_deformed_grid` (step A2): the plain methods act on the grid of the discretization.
+    The two `examples/grid_adaptation/*_transformed_grid.py` examples use `set_grid_deformation` and give the
+    former results; `docs/theory.md` section 8 describes the new design.
   - Not yet on adapted grids (`NotImplementedError`): Hessian operators, hourglass control, sparse assembly,
-    multigrid, two-sided error bounds, the `*_deformed_grid` methods (use the plain ones).
+    multigrid, two-sided error bounds.
   - The topology-optimization functions use the operators of the discretization instead of its stencils.
   - Fixed `geometry.circle_inclusion` for point lists `[2, N]` (as `grid_adaptation` passes them).
   - Example `examples/grid_adaptation/example_2D_adapted_grid_elasticity.py` (one discretization adapted with two

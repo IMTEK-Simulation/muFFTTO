@@ -21,7 +21,7 @@ sections below.
 5. [Assembling and solving the linear system](#5-assembling-and-solving-the-linear-system)
 6. [Effective (homogenized) properties](#6-effective-homogenized-properties)
 7. [Topology optimization](#7-topology-optimization)
-8. [Grid adaptation (deformed grids)](#8-grid-adaptation-deformed-grids)
+8. [Adapted grids](#8-adapted-grids)
 9. [Notation and array conventions](#9-notation-and-array-conventions)
 10. [References](#references)
 
@@ -968,7 +968,7 @@ switches between the two regularizations with `--regularization`.
 
 ---
 
-## 8. Grid adaptation (deformed grids)
+## 8. Adapted grids
 
 ### 8.1 Why
 
@@ -982,88 +982,142 @@ machinery still applies.
 
 ### 8.2 Pull-back to the regular grid
 
-Let $X$ be the regular reference grid and $x=\varphi(X) = X + w(X)$ the
-deformed grid, where $w$ is a periodic nodal displacement of the grid nodes.
-Its gradient at the quadrature points,
+Let $X$ be the regular reference grid and $x=\varphi(X) = X + d(X)$ the
+adapted grid, where $d$ is a periodic displacement of the grid nodes. At every
+quadrature point
 
 $$
-F = I + \nabla_X w ,
+F = \frac{\partial x}{\partial X} = I + \nabla_X d , \qquad J = \det F ,
 $$
 
-is computed in the examples (`apply_gradient_operator_mugrid` applied to the grid displacement, then $+I$) together with $\det F$ and $F^{-1}$
-(`np.linalg.det` and `np.linalg.pinv` per quadrature point). Standard
-change-of-variables rules,
-$\nabla_x v = \nabla_X v\cdot F^{-1}$ and $dx = \det F\,dX$, turn the weak
-form on the deformed grid into one on the regular grid:
+and the change of variables $\nabla_x v = \nabla_X v\cdot F^{-1}$,
+$dx = J\,dX$ turns the weak form on the adapted grid into one on the regular
+grid:
 
 $$
-\int_{Y}\big(\nabla_X v\,F^{-1}\big) : \mathbb C : \mathrm{sym}\big((E+\nabla_X\tilde u)F^{-1}\big)\,\det F\,dX = 0 .
+\int_{Y}\big(\nabla_X v\,F^{-1}\big) : \mathbb C : \mathrm{sym}\big(E+\nabla_X\tilde u\,F^{-1}\big)\,J\,dX = 0 .
 $$
 
-So $K u = B^TW\big[\det F\;\big(\mathbb C : \mathrm{sym}(Bu\,F^{-1})\big)\,F^{-T}\big]$.
-It uses the same regular-grid operators $B$, $B^TW$ and a spatially varying
-"effective material". That is why the Green preconditioner of the undeformed
-problem still works, with the distortion of $F$ entering the spectral bounds
-like extra material contrast.
+The operators of the adapted grid are therefore those of the regular grid
+(gradient $B$, quadrature weights $W$) with three changes:
 
-| code (`muFFTTO/domain.py`) | formula |
+| | regular grid | adapted grid |
+|---|---|---|
+| gradient | $B u$ | $B_x u = (B u)\,F^{-1}$ |
+| quadrature weights | $W$ | $W_x = W\,J$ |
+| weak divergence | $B^T W \sigma$ | $B_x^T W_x \sigma = B^T W\,[J\,\sigma\,F^{-T}]$ |
+
+so that
+
+$$
+K u = B_x^T W_x\, \mathbb C\, B_x u = B^T W\big[J\,\big(\mathbb C : \mathrm{sym}(B u\,F^{-1})\big)\,F^{-T}\big] .
+$$
+
+Equivalently, $K$ is the matrix of the regular grid with the pulled-back
+tangent
+
+$$
+\tilde{\mathbb C}_{iJkL} = J\,F^{-1}_{Jj}\,\mathbb C_{ijkl}\,F^{-1}_{Ll}
+\qquad(\text{conductivity: } \tilde A = J\,F^{-1} A\,F^{-T}),
+$$
+
+a spatially varying, major-symmetric material without the minor symmetries.
+Finite strain is pulled back in the same way: the first Piola-Kirchhoff
+stress $P$ is a flux like $\sigma$, and $F_u = I + E + B_x\tilde u$.
+
+### 8.3 In the code: `grid='adapted'` and `set_grid_deformation`
+
+The adaptation is separate from the discretization. A discretization created
+with `grid='adapted'` starts as the regular grid ($F = I$, $J = 1$);
+`grid.set_grid_deformation(x, phase=None)` moves its vertices to `x`
+(`[dim, Nx, Ny(, Nz)]`, vertex $(i, j)$ is the lower-left corner of pixel
+$(i, j)$, at $X = (i h_x, j h_y)$ on the regular grid,
+`grid.regular_vertex_coordinates()`), computes $F^{-1}$ and $J$ at the
+quadrature points with the element's own gradient operator, and checks
+$J > 0$ (an invalid grid raises and leaves the grid unchanged). It can be
+called again at any time; the operators use the new grid from their next
+call on.
+
+```python
+disc = domain.Discretization(cell, nb_of_pixels_global=(64, 64),
+                             element_type='bilinear_rectangle', grid='adapted')
+x, phase = grid_adaptation.zecevic(disc, geometry='circle_inclusion')   # any method
+disc.grid.set_grid_deformation(x, phase=phase)
+C.s[..., disc.grid.phase == 0] = C_inclusion                            # one material per pixel
+disc.apply_system_matrix_mugrid(C, u, Ku, formulation='small_strain')   # the physical K
+```
+
+The three changes of §8.2 live in `muFFTTO/domain.py` and nowhere else:
+
+| method | on an adapted grid |
 |---|---|
-| `apply_system_matrix_mugrid_deformed_grid(material_data_field, input_field_inxyz, output_field_inxyz, det_of_deformation_gradient, inv_of_deformation_gradient, formulation)` | $B^TW[\det F\,(\mathbb C:\mathrm{sym}(Bu\,F^{-1}))F^{-T}]$ |
-| `get_rhs_mugrid_deformed_grid(...)` | $-B^TW[\det F\,(\mathbb C:(E F^{-1}))F^{-T}]$ |
-| `get_homogenized_stress_mugrid_deformed_grid(material_data_field_ijklqxyz, temperature_field_inxyz, macro_gradient_field_ijqxyz, det_of_deformation_gradient, inv_of_deformation_gradient, formulation)` | $\lvert Y\rvert^{-1}\sum w_q\det F\,\mathbb C:((E+B\tilde u)F^{-1})$ |
+| `apply_gradient_operator_mugrid` (and the symmetrized one) | $B u \to (B u)\,F^{-1}$ (`grid.apply_F_inv`) |
+| `apply_gradient_transposed_operator_mugrid` | $\sigma \to J\,\sigma\,F^{-T}$ before $B^T W$ (`grid.apply_F_inv_transposed`, $\times J$ with the weights) |
+| `apply_N_transposed_operator_mugrid`, quadrature weights, `integrate_over_cell*` | $W \to W J$ |
+| `get_nodal_points_coordinates`, `get_quad_points_coordinates` | $X \to x = X + d$ |
 
-**Interpretation of $E$.** The code multiplies $E$ by $F^{-1}$ as well. In
-other words it prescribes $u = E\cdot X + \tilde u(X)$, affine in the
-*reference* coordinates. Because $x - X = w$ is periodic,
-$E\cdot x = E\cdot X + E\cdot w$ differs only by a periodic function, which is
-absorbed into the fluctuation. The physical average gradient is still
-$\langle\nabla_xu\rangle_x = E$. Likewise
-$\lvert\varphi(Y)\rvert = \lvert Y\rvert$, so dividing by the reference
-volume is correct.
+Everything built from them (system matrix, right-hand side, stresses,
+energies, the explicit-stress operators of the Newton solvers, the Jacobi
+diagonal) acts on the physical grid without changes of its own; the material
+models never see the grid. `grid.pull_back_tangent(C)` returns
+$\tilde{\mathbb C}$ for tools that need the tangent itself.
 
-Two details are easy to miss:
+Conventions:
 
-* The homogenized-stress routine only symmetrizes for
-  `formulation='small_strain'`, and the grid-adaptation elasticity example
-  does not pass it. For a minor-symmetric $\mathbb C$ the result is the same.
-* The right-hand side is never symmetrized, for the same reason.
+* **The vertices are moved**; the map is multilinear inside a pixel.
+  Elements with more nodes per pixel (biquadratic) place their further nodes
+  on this map (subparametric elements).
+* **$E$ is physical**: $u = E\cdot x + \tilde u$, $\langle\nabla_x u\rangle = E$.
+  (The former `*_deformed_grid` methods prescribed $u = E\cdot X + \tilde u$;
+  since $x - X = d$ is periodic, the two differ by a periodic function only,
+  and $\mathbb C^{\rm eff}$ is the same.) $\lvert\varphi(Y)\rvert = \lvert Y\rvert$,
+  so averages divide by the cell volume as before.
+* **One material per pixel**, as on the regular grid; `grid.phase` holds the
+  phase of the local pixels if the adaptation method gave one.
+* **Validity**: $J > 0$ at the quadrature points of every element (the
+  corners of an element may fold, e.g. an element that degenerates towards a
+  triangle).
 
-### 8.3 Spring-relaxation methods
+### 8.4 Adaptation methods
 
-All grid-adaptation methods produce nodal coordinates. Their difference from
-`fft.coords` is the grid displacement $w$ used above.
+An adaptation method is any function that returns the vertex coordinates (and,
+if it decides the phases, the phase of every pixel); the library only needs
+`x`. Two methods take a discretization and return `x, phase` directly
+(`muFFTTO/grid_adaptation.py`, 2D, square grids; computed on MPI rank 0 and
+broadcast):
+
+* `grid_adaptation.zecevic(disc, geometry)`: spring-based conformal grid
+  (Zecevic, Lebensohn & Capolungo). Every pixel keeps the phase of its centre;
+  the nodes on the staircase boundary move onto the interface, the interior
+  relaxes with springs $k/(\mathrm{dist}+a)^b$, and moves that would make
+  $J$ at a Gauss point smaller than `min_jacobian` are undone.
+* `grid_adaptation.snap(disc, geometry)`: nodes snapped onto the interface
+  along the grid edges, Laplace relaxation of the rest; cheaper, but elements
+  crossed diagonally by the interface stay cut.
+
+Older modules produce nodal coordinates in their own layouts; their
+difference from the regular coordinates is the grid displacement:
 
 * `muFFTTO/grid_adaptation_methods_Zecevic.py` (periodic, one circular
-  inclusion; layout `P[xy, i, j]`). `adapt_grid_to_circle(ref_grid_coords_ixyz, center, radius)` runs five steps:
-  1. `cell_labels`: inside/outside per cell, decided at the cell centre.
-  2. `interface_node_mask`: nodes whose four cells disagree.
-  3. `project_points_to_circle`: radial snap onto the circle.
-  4. `manhattan_distance_to_interface` and `stiffness_from_distance`: nodal
-     spring stiffness $k=\max(k_0/(d+a)^b, k_{\min})$.
-  5. `spring_relax_weighted`: interface nodes stay fixed, and the others
-     relax by weighted Laplacian smoothing, $x_a \leftarrow \sum_b k_b x_b/\sum_b k_b$.
-
-  Cell phase labels are *not* recomputed after the move; each cell keeps its
-  reference phase.
-* `muFFTTO/grid_adaptation_arbitrary.py`: the image-driven version for
-  arbitrary multi-phase microstructures, `run_grid_adaptation_workflow(...)`.
-  It works as follows:
-  * Otsu thresholding and edge detection on a fine image
-    (`muFFTTO/otsu.py`).
-  * Majority-vote coarse labels.
-  * Snapping interface nodes to the nearest fine edge point.
-  * Periodic distance-weighted Jacobi spring relaxation
-    (`spring_relax_projected_grid`).
-
-  Its arrays are **row-major in y**, `P[xy, j, i]`, which is the transpose of
-  the rest of muFFTTO.
+  inclusion, layout `P[xy, i, j]`): `adapt_grid_to_circle` (cell labels at
+  the cell centres, radial snap of the interface nodes, weighted spring
+  relaxation of the others).
+* `muFFTTO/grid_adaptation_methods_Zecevic_arbitrary.py`: image-driven
+  version for arbitrary microstructures (`adapt_grid_to_arbitrary_shape`:
+  edges and phases of a fine image from `muFFTTO/otsu.py`, interface nodes
+  projected onto the nearest edge, spring relaxation, majority-vote labels on
+  the final grid), layout `P[xy, i, j]` as above. (`v0_grid_adaptation_arbitrary.py`,
+  `run_grid_adaptation_workflow`, is its older version with arrays row-major
+  in y, `P[xy, j, i]`: transpose them for `set_grid_deformation`.)
 * `muFFTTO/analytical_grid_adaptation.py`: a non-periodic reference
   implementation on $[-L,L]^2$ with a fixed outer boundary, layout
   `P[i, j, xy]`.
 
-Examples: `examples/grid_adaptation/example_2D_homogenization_{conductivity,elasticity}_transformed_grid.py`.
-These use an analytical sinusoidal grid displacement to demonstrate the
-pull-back.
+Examples (`examples/grid_adaptation/`): `example_2D_adapted_grid_elasticity.py`
+(circle inclusion, one discretization adapted with `zecevic` and `snap`,
+compared with a fine regular grid) and
+`example_2D_homogenization_{conductivity,elasticity}_transformed_grid.py`
+(an analytic sinusoidal map).
 
 ---
 

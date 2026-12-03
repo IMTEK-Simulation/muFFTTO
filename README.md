@@ -80,9 +80,10 @@ the PyPI Open MPI; `export OMPI_MCA_pml=ob1` silences it.
 | `material_models.py` | Abstract base classes and implementations for material constitutive models |
 | `geometry.py` | Periodic microstructure geometries: composable shapes, phase fields and named geometries (MPI-parallel) |
 | `microstructure_library.py` | Backward-compatible `get_geometry` wrapper used by the examples |
-| `grid_adaptation_methods.py` | Methods for adaptive mesh refinement and grid adaptation |
-| `grid_adaptation_arbitrary.py` | Arbitrary grid adaptation strategies |
-| `analytical_grid_adaptation.py` | Analytical solutions for grid adaptation |
+| `grids.py` | Regular and adapted grids: `Discretization(..., grid='adapted')`, `grid.set_grid_deformation(x)` moves the vertices; the operators act on the physical grid |
+| `grid_adaptation.py` | Adaptation methods that return vertex coordinates for `set_grid_deformation`: `zecevic`, `snap` |
+| `grid_adaptation_methods_Zecevic.py`, `grid_adaptation_methods_Zecevic_arbitrary.py` | Earlier adaptation workflows (circle inclusion, arbitrary image) |
+| `analytical_grid_adaptation.py` | Non-periodic reference implementation of grid adaptation |
 | `tensor_operations.py` | Utility functions for tensor operations and indexing |
 | `visualization_utils.py` | Visualization and post-processing utilities |
 | `io_utils.py` | Save/load fields to NetCDF (MPI-parallel, muGrid `FileIONetCDF`): snapshots, time series, numpy reader |
@@ -111,8 +112,9 @@ The `examples/` directory contains working examples organized by topic:
 **Analytical Solutions** (`examples/analytical_solutions/`)
 - Validation against Hashin analytical bounds for composite materials
 
-**Grid Adaptation** (`examples/grid_adaptation/`)
-- Examples of mesh refinement and coordinate transformations
+**Adapted Grids** (`examples/grid_adaptation/`)
+- Interface-fitted grids (`grid='adapted'`, `grid_adaptation.zecevic` / `snap`) against a fine regular grid; grids
+  deformed by an analytic map
 
 **Internal Contact** (`examples/internal_contact/`)
 - Contact mechanics and third-medium interaction problems

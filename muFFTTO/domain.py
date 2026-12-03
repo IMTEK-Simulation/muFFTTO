@@ -1293,86 +1293,6 @@ class Discretization:
 
         self.fft.communicate_ghosts(field=rhs_inxyz)
 
-    def get_rhs_mugrid_deformed_grid(self, material_data_field_ijklqxyz,
-                                     macro_gradient_field_ijqxyz,
-                                     rhs_inxyz,
-                                     det_of_deformation_gradient,
-                                     inv_of_deformation_gradient):
-        """
-        Function that computes right hand side vector of linear  homogenization problem
-        on deformed grid
-        rhs = -B^T W [ det(F_q) * (C : (E F_q^{-1})) F_q^{-T} ]
-
-        Parameters
-        ----------
-        material_data_field_ijklqxyz: numpy ndarray of discretized  material data tangent field [i,j,k,l,q,x,y,z]
-            - elasticity shape   [i,j,k,l,q,x,y,z] and i,j,k,l = 0,...,d-1.
-            - conductivity shape     [i,j,q,x,y,z] and i,j  = 0,...,d-1.
-            - q is a quadrature point index
-
-        macro_gradient_field_ijqxyz: numpy ndarray of discretized  macroscopic gradient E - constant part of gradient
-            - shape [i,j,q,x,y,z]
-            - q is quadrature point index
-
-        rhs_inxyz : muGrid Field [i, n, x, y, z]
-            Output; overwritten in-place.
-        det_of_deformation_gradient : muGrid Field, ``.s`` shape [1, 1, q, x, y, z]
-            (scalar quadrature field, e.g. from ``get_quad_field_scalar``);
-            ``det(F_q)`` of the map from the regular reference grid to the
-            deformed (physical) grid.
-        inv_of_deformation_gradient : muGrid Field [d, d, q, x, y, z]
-            ``F_q^{-1}``.
-
-        Returns
-        -------
-        None
-            (the rhs is written into ``rhs_inxyz``)
-
-        Notes
-        -----
-        Pull-back of the weak form from the deformed grid to the regular
-        reference grid ``X`` (x = phi(X), F = dphi/dX)::
-
-            grad_x v = grad_X v . F^{-1},   dx = det(F) dX
-            rhs = - B^T W [ det(F) (C : (E . F^{-1})) . F^{-T} ]
-
-        Mirrors :meth:`apply_system_matrix_mugrid_deformed_grid`. Note that,
-        as implemented, the macroscopic gradient ``E`` is also multiplied by
-        ``F^{-1}`` and no symmetrisation is applied.
-        """
-        if self.grid.is_adapted:   # the operators of this discretization include its grid already
-            raise NotImplementedError('get_rhs_mugrid_deformed_grid: use get_rhs_mugrid '
-                                      'on a discretization with an adapted grid')
-
-        # aliasing
-        det_F = det_of_deformation_gradient
-        inv_F = inv_of_deformation_gradient
-
-        self.assert_material_symmetry(material_data_field_ijklqxyz, name='material data in get_rhs')
-        gradient_ijqxyz = self.get_gradient_size_field(name='grad_field_temporary')   # shared scratch
-        gradient_ijqxyz.s[...] = macro_gradient_field_ijqxyz.s[...]
-
-        # Macro gradient in reference domain
-        # gradient_ijqxyz.s[...] = np.einsum('ij...,jk...->ik...', gradient_ijqxyz.s[...], inv_F)
-        tensor_operations.dot22(gradient_ijqxyz, inv_F, gradient_ijqxyz)
-
-        self.fft.communicate_ghosts(field=gradient_ijqxyz)
-
-        # apply constitutive law
-        self.apply_material_data_mugrid(material_data_field_ijklqxyz, gradient_ijqxyz)
-
-        # w_q * div( det(F^q) * σ^q · (F^q)^-T ) // transformed divergence
-        gradient_ijqxyz.s[...] = np.einsum('ij...,kj...->ik...', gradient_ijqxyz.s[...], inv_F.s[...]) * det_F.s[None, None, ...]
-
-
-        self.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=gradient_ijqxyz,
-                                                       div_u_fnxyz=rhs_inxyz,
-                                                       apply_weights=True)
-
-        rhs_inxyz.s[...] *= -1
-
-        self.fft.communicate_ghosts(field=rhs_inxyz)
-
     def get_rhs_explicit_stress_mugrid(self, stress_function,
                                        gradient_field_ijqxyz,
                                        rhs_inxyz, **kwargs):
@@ -1647,78 +1567,6 @@ class Discretization:
         homogenized_stress_ij = self.sum_over_quad_points_and_pixels(gradient_field_ijqxyz.s)
         return homogenized_stress_ij / self.cell.domain_volume
 
-    def get_homogenized_stress_mugrid_deformed_grid(self, material_data_field_ijklqxyz,
-                                                    temperature_field_inxyz,
-                                                    macro_gradient_field_ijqxyz,
-                                                    det_of_deformation_gradient,
-                                                    inv_of_deformation_gradient,
-                                                    formulation=None):
-        '''
-        Function computes the homogenized stress (elasticity) or flux
-        (conductivity) from the solution on the deformed grid
-
-        Parameters
-        ----------
-        material_data_field_ijklqxyz : muGrid Field
-            Material tangent at quadrature points ([d,d,q,...] for
-            conductivity, [d,d,d,d,q,...] for elasticity).
-        temperature_field_inxyz : muGrid Field [i, n, x, y, z]
-            Solution (fluctuation) on the reference grid; despite the name it
-            may also be a displacement field.
-        macro_gradient_field_ijqxyz : muGrid Field [i, j, q, x, y, z]
-            Macroscopic gradient ``E``.
-        det_of_deformation_gradient : muGrid Field
-            ``det(F_q)`` per quadrature point (``.s`` shape [1, 1, q, x, y, z]).
-        inv_of_deformation_gradient : muGrid Field [d, d, q, x, y, z]
-            ``F_q^{-1}``.
-        formulation : str, optional
-            ``'small_strain'`` symmetrises the transformed gradient.
-
-        Returns
-        -------
-        ndarray [i, j]
-            ``1/|Omega_ref| sum_q w_q det(F_q) C_q : ((E + grad_X u) . F_q^{-1})``,
-            MPI-reduced. Note: divided by ``cell.domain_volume`` (the
-            reference cell volume).
-        '''
-        if self.grid.is_adapted:   # the operators of this discretization include its grid already
-            raise NotImplementedError('get_homogenized_stress_mugrid_deformed_grid: use get_homogenized_stress_mugrid '
-                                      'on a discretization with an adapted grid')
-        self.assert_material_symmetry(material_data_field_ijklqxyz,
-                                      minor=np.all(formulation == 'small_strain'),
-                                      name='material data in get_homogenized_stress_mugrid_deformed_grid')
-
-        # aliasing
-        det_F = det_of_deformation_gradient
-        inv_F = inv_of_deformation_gradient
-
-        gradient_field_ijqxyz = self.get_gradient_size_field(name='grad_temp')
-        self.fft.communicate_ghosts(field=temperature_field_inxyz)
-        self.apply_gradient_operator_mugrid(u_inxyz=temperature_field_inxyz,
-                                            grad_u_ijqxyz=gradient_field_ijqxyz)
-
-        # compute total heat gradient field
-        gradient_field_ijqxyz.s[...] = gradient_field_ijqxyz.s + macro_gradient_field_ijqxyz.s
-
-        # apply deformation gradient    (∇ũ)^q · (F^q)^-1    // q-th transformed gradient
-        #gradient_field_ijqxyz.s[...] = np.einsum('ij...,jk...->ik...', gradient_field_ijqxyz.s[...], inv_F)
-        tensor_operations.dot22(gradient_field_ijqxyz, inv_F, gradient_field_ijqxyz)
-        # symmetrization for small-strain elasticity
-        if np.all(formulation == 'small_strain'):
-            #  symmetrize it
-            gradient_field_ijqxyz.s[...] = (gradient_field_ijqxyz.s + np.swapaxes(gradient_field_ijqxyz.s, 0, 1)) / 2
-
-        # compute stress/flux field : σ^q ← C^q : ε^q              // constitutive model
-        self.apply_material_data_mugrid(material_data=material_data_field_ijklqxyz,
-                                        gradient_field=gradient_field_ijqxyz)
-
-        # w_q *   det(F^q) * σ^q
-        self.apply_quadrature_weights_on_gradient_field_mugrid(grad_field=gradient_field_ijqxyz)
-        gradient_field_ijqxyz.s[...] = gradient_field_ijqxyz.s[...] * det_F.s[...][None, None, ...]
-
-        homogenized_stress_ij = self.sum_over_quad_points_and_pixels(gradient_field_ijqxyz.s)
-        return homogenized_stress_ij / self.cell.domain_volume
-
     def get_stress_field_mugrid(self,
                                 material_data_field_ijklqxyz,
                                 displacement_field_inxyz,
@@ -1773,7 +1621,6 @@ class Discretization:
             output_stress_field_ijqxyz.s[...] = np.einsum('ijkl...,kl...->ij...', material_data_field_ijklqxyz.s,
                                                           output_stress_field_ijqxyz.s)
 
-
     def get_flux_field_mugrid(self,
                               material_data_field_ijqxyz,
                               temperature_field_inxyz,
@@ -1818,8 +1665,6 @@ class Discretization:
         # q = C * (macro_grad + micro_grad)
         output_flux_field_ijqxyz.s[...] = np.einsum('ij...,uj...->ui...', material_data_field_ijqxyz.s,
                                                     output_flux_field_ijqxyz.s)
-
-
 
     def apply_quadrature_weights(self, material_data):
         """
@@ -2722,85 +2567,6 @@ class Discretization:
 
         if self.hourglass_control is not None:          # one-point hexahedron: + H^T eps kappa H u
             self.hourglass_control.add_stiffness(material_data_field, input_field_inxyz, output_field_inxyz)
-
-    def apply_system_matrix_mugrid_deformed_grid(self,
-                                                 material_data_field,
-                                                 input_field_inxyz,
-                                                 output_field_inxyz,
-                                                 det_of_deformation_gradient,
-                                                 inv_of_deformation_gradient,
-                                                 formulation=None,
-                                                 **kwargs):
-        '''System-matrix action on a deformed (mapped) grid.
-
-        Parameters
-        ----------
-        material_data_field : muGrid Field or ndarray
-            Material tangent at quadrature points (see
-            :meth:`apply_material_data_mugrid`).
-        input_field_inxyz : muGrid Field [f, n, x, y, z]
-            Vector ``u`` defined on the regular reference grid.
-        output_field_inxyz : muGrid Field [f, n, x, y, z]
-            Result, written in-place.
-        det_of_deformation_gradient : muGrid Field
-            ``det(F_q)`` per quadrature point (``.s`` shape [1, 1, q, x, y, z]).
-        inv_of_deformation_gradient : muGrid Field [d, d, q, x, y, z]
-            ``F_q^{-1}``.
-        formulation : str, optional
-            ``'small_strain'`` symmetrises the transformed gradient.
-        **kwargs
-            Ignored.
-
-        Returns
-        -------
-        None
-
-        Notes
-        -----
-        The physical grid is the image ``x = phi(X)`` of the regular grid
-        ``X``, with deformation gradient ``F = dphi/dX``. Pulling the weak
-        form back to ``X`` (``grad_x = grad_X . F^{-1}``, ``dx = det F dX``)::
-
-            K u = B^T W [ det(F) * (C : sym(B u . F^{-1})) . F^{-T} ]
-
-        i.e. the standard regular-grid operators with a modified, spatially
-        varying "material" -- this is what enables FFT preconditioning on
-        deformed (e.g. boundary-fitted) grids.
-        '''
-        if self.grid.is_adapted:   # the operators of this discretization include its grid already
-            raise NotImplementedError('apply_system_matrix_mugrid_deformed_grid: use apply_system_matrix_mugrid '
-                                      'on a discretization with an adapted grid')
-        # aliasing
-        det_F = det_of_deformation_gradient
-        inv_F = inv_of_deformation_gradient
-
-        if isinstance(input_field_inxyz, np.ndarray):
-            raise TypeError("apply_system_matrix_mugrid does not support ndarray")
-
-        self.fft.communicate_ghosts(input_field_inxyz)
-        # allocate temporary fields
-        gradient_ijqxyz = self.get_gradient_size_field(name='grad_field_temporary')
-        self.apply_gradient_operator_mugrid(u_inxyz=input_field_inxyz,
-                                            grad_u_ijqxyz=gradient_ijqxyz)
-
-        # apply deformation gradient ε^q ← sym( (∇ũ)^q · (F^q)^-1 )   // q-th transformed gradient
-        gradient_ijqxyz.s[...] = np.einsum('ij...,jk...->ik...', gradient_ijqxyz.s[...], inv_F.s[...])
-        # symmetrization for small-strain elasticity
-        if np.all(formulation == 'small_strain'):
-            #  symmetrize it
-            gradient_ijqxyz.s[...] = (gradient_ijqxyz.s + np.swapaxes(gradient_ijqxyz.s, 0, 1)) / 2
-
-        # compute stress/flux field : σ^q ← C^q : ε^q              // constitutive model
-        self.apply_material_data_mugrid(material_data=material_data_field,
-                                        gradient_field=gradient_ijqxyz)
-
-        # w_q * div( det(F^q) * σ^q · (F^q)^-T ) // transformed divergence
-        gradient_ijqxyz.s[...] = np.einsum('ij...,kj...->ik...', gradient_ijqxyz.s[...], inv_F.s[...]) * det_F.s[None, None, ...]
-
-        self.fft.communicate_ghosts(gradient_ijqxyz)
-        self.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=gradient_ijqxyz,
-                                                       div_u_fnxyz=output_field_inxyz,
-                                                       apply_weights=True)
 
     def apply_system_matrix_mugrid_explicit_stress(self,
                                                    constitutive: callable,
