@@ -18,8 +18,9 @@ adjoint-based topology optimization built on top of it.
    - [6. Effective (homogenized) properties](theory.md#6-effective-homogenized-properties)
    - [7. Topology optimization](theory.md#7-topology-optimization)
      (alternative regularization: [7.5 density filter and projection](theory.md#75-alternative-regularization-density-filter-and-heaviside-projection))
-   - [8. Grid adaptation (deformed grids)](theory.md#8-grid-adaptation-deformed-grids)
-   - [9. Notation and array conventions](theory.md#9-notation-and-array-conventions)
+   - [8. Adapted grids](theory.md#8-adapted-grids)
+   - [9. Bodies with faces: non-periodic boundary conditions](theory.md#9-bodies-with-faces-non-periodic-boundary-conditions)
+   - [10. Notation and array conventions](theory.md#10-notation-and-array-conventions)
 2. **Example walkthroughs**: each page maps the code of an example, block by
    block, to the mathematical steps.
 
@@ -45,4 +46,4 @@ All modules in [`muFFTTO/`](../muFFTTO/) have NumPy-style docstrings, and inline
 comments explain the maths. Array names carry index suffixes that encode
 their layout. For example, `stress_ijqxyz` is a stress field with tensor indices
 `i, j`, quadrature point `q` and pixel coordinates `x, y, z`. The full convention is in
-[theory §9](theory.md#9-notation-and-array-conventions).
+[theory §10](theory.md#10-notation-and-array-conventions).

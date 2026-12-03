@@ -9,6 +9,10 @@ This module is the core of muFFTTO. It defines
   periodic cell and the type of physics ('conductivity' = scalar unknown,
   'elasticity' = vector unknown), which fixes the tensor shapes of the
   unknown, its gradient and the material tangent.
+* :class:`Domain` -- a body whose faces are periodic, free or clamped. The
+  discretization surrounds it with a void frame on the faces that are not
+  periodic and computes on that periodic cell (:mod:`muFFTTO.constraints`
+  for the clamps and the forces on the faces).
 * :class:`Discretization` -- a regular (pixel/voxel) grid on the cell,
   distributed over MPI ranks by a ``muGrid.FFTEngine``. It owns the
   element-level operators (shape-function gradients ``B``, interpolation
@@ -68,7 +72,7 @@ import muGrid
 from muGrid import GenericLinearOperator  # ConvolutionOperator
 from muGrid import Field
 
-from muFFTTO import discretization_library, grids, tensor_operations
+from muFFTTO import constraints, discretization_library, grids, tensor_operations
 
 
 # ScaledMaterial lives in material_data (no import cycle with material_models); also muFFTTO.domain.ScaledMaterial
@@ -185,6 +189,100 @@ class PeriodicUnitCell:
         self.temperature_shape = np.array([1], dtype=int)
         self.scalar_shape = np.array([1], dtype=int)
 
+        # a periodic cell: every face is periodic, no void frame (see Domain)
+        self.boundaries = {face: 'periodic' for face in Domain.faces(self.domain_dimension)}
+        self.periodic_axes = list(range(self.domain_dimension))
+        self.void_thickness = 0.0
+
+
+class Domain(PeriodicUnitCell):
+    """A body ``[0, L_x] x [0, L_y] (x [0, L_z])`` whose faces are periodic, free or clamped.
+
+    The discretization (:class:`Discretization`) computes on a periodic cell: the body surrounded by a void frame
+    (zero stiffness) of the physical thickness ``void_thickness`` on every face that is not periodic. The void
+    separates the body from its periodic images, so those faces are free unless they are clamped (constraints on
+    their nodes, :meth:`Discretization.boundary_constraints`). Forces on the faces:
+    :meth:`Discretization.boundary_forces`. A :class:`PeriodicUnitCell` is a domain with all faces periodic.
+
+    Parameters
+    ----------
+    domain_size : array-like of float, shape (d,)
+        The size of the body.
+    problem_type : str
+        ``'conductivity'`` or ``'elasticity'``.
+    boundaries : dict, optional
+        ``face: kind`` with the faces ``'left'`` / ``'right'`` (x), ``'bottom'`` / ``'top'`` (y) and ``'back'`` /
+        ``'front'`` (z) and the kinds
+
+        * ``'periodic'`` -- the body continues periodically (both faces of the axis periodic),
+        * ``'free'`` -- no constraint (a traction from ``boundary_forces``, else traction free),
+        * ``'clamped'`` -- the value is prescribed on the face (zero unless set): all displacement components, or
+          the temperature,
+        * ``'sliding'`` -- elasticity: the normal displacement is prescribed, the face slides freely in its plane
+          (a symmetry plane).
+
+        A face that is not given is periodic, unless the opposite face is given as non-periodic: then it is free.
+    void_thickness : float, optional
+        Thickness of the void frame on every face that is not periodic (physical units; at least one pixel). Needed
+        if a face is not periodic. The frame decouples the body from its periodic images; a frame of a fixed
+        physical thickness keeps the convergence of CG independent of the pixel size.
+    name : str, optional
+
+    Attributes
+    ----------
+    boundaries : dict
+        The kind of every face.
+    periodic_axes : list of int
+        The axes whose two faces are periodic (no frame).
+    """
+
+    _FACES = {'left': (0, 0), 'right': (0, 1), 'bottom': (1, 0), 'top': (1, 1), 'back': (2, 0), 'front': (2, 1)}
+    KINDS = ('periodic', 'free', 'clamped', 'sliding')
+
+    def __init__(self, domain_size, problem_type='conductivity', boundaries=None, void_thickness=None,
+                 name='my_domain'):
+        super().__init__(name=name, domain_size=domain_size, problem_type=problem_type)
+        faces = self.faces(self.domain_dimension)
+        boundaries = dict(boundaries or {})
+        for face, kind in boundaries.items():
+            if face not in faces:
+                raise ValueError(f'Unknown face {face!r} of a {self.domain_dimension}D domain; choose from {faces}')
+            if kind not in self.KINDS:
+                raise ValueError(f'Unknown boundary {kind!r} of face {face!r}; choose from {self.KINDS}')
+            if kind == 'sliding' and problem_type != 'elasticity':
+                raise ValueError("'sliding' faces need problem_type='elasticity'")
+        for face in faces:                      # a face that is not given: periodic, or free opposite a given one
+            if face not in boundaries:
+                opposite = boundaries.get(self.opposite_face(face), 'periodic')
+                boundaries[face] = 'periodic' if opposite == 'periodic' else 'free'
+        for face in faces:
+            if (boundaries[face] == 'periodic') != (boundaries[self.opposite_face(face)] == 'periodic'):
+                raise ValueError(f'Face {face!r} is {boundaries[face]!r}, the opposite face '
+                                 f'{self.opposite_face(face)!r} {boundaries[self.opposite_face(face)]!r}: '
+                                 'both faces of an axis are periodic, or none')
+        self.boundaries = boundaries
+        self.periodic_axes = [axis for axis in range(self.domain_dimension)
+                              if boundaries[faces[2 * axis]] == 'periodic']
+        if len(self.periodic_axes) < self.domain_dimension:
+            if void_thickness is None or not void_thickness > 0:
+                raise ValueError('A domain with faces that are not periodic needs void_thickness > 0')
+            self.void_thickness = float(void_thickness)
+
+    @classmethod
+    def faces(cls, dim):
+        """The faces of a ``dim``-dimensional domain, two per axis: ``['left', 'right', 'bottom', 'top'(, ...)]``"""
+        return [face for face, (axis, _) in cls._FACES.items() if axis < dim]
+
+    @classmethod
+    def face_axis(cls, face):
+        """``(axis, side)`` of a face, side 0 at the lower and 1 at the upper end of the axis"""
+        return cls._FACES[face]
+
+    @classmethod
+    def opposite_face(cls, face):
+        axis, side = cls._FACES[face]
+        return next(other for other, (a, s) in cls._FACES.items() if a == axis and s != side)
+
 
 class Discretization:
     """Container for unit cell discretization information and FEM operators.
@@ -215,6 +313,14 @@ class Discretization:
     :func:`muFFTTO.discretization_library.get_shape_function_gradient_matrix`)
     ----------------------------------------------------------------------
     cell : PeriodicUnitCell
+        The periodic cell of the computation (for a :class:`Domain` with faces that are not periodic: the body and
+        its void frame).
+    domain : PeriodicUnitCell or Domain
+        The cell or body given to the constructor.
+    nb_body_pixels, body_pixel_offset : tuple of int
+        The pixels of the body and the global index of its first pixel (the whole grid and 0 for a periodic cell).
+    body_origin : ndarray of float, shape (d,)
+        The position of the body's lower corner in the periodic cell.
     fft : muGrid.FFTEngine
         Parallel FFT engine; owns the real/Fourier field collections and the
         MPI domain decomposition (with one ghost layer on each side).
@@ -253,10 +359,14 @@ class Discretization:
 
         Parameters
         ----------
-        cell : PeriodicUnitCell
-            Unit cell definition
+        cell : PeriodicUnitCell or Domain
+            Unit cell definition, or a body with faces that are not periodic (:class:`Domain`): then the
+            discretization computes on the body surrounded by its void frame (``self.cell`` is that periodic cell,
+            ``self.domain`` the body).
         nb_of_pixels_global : tuple of int
-            Number of pixels (elements) in each dimension of the global grid.
+            Number of pixels (elements) in each dimension of the global grid. For a :class:`Domain` with faces that
+            are not periodic: the pixels of the body; the void frame adds ``ceil(void_thickness / h)`` pixels on each
+            such face (``self.nb_of_pixels_global`` is then the whole grid, ``self.nb_body_pixels`` the body).
         discretization_type : str, optional
             'finite_element' (default) or 'Fourier'
         element_type : str, optional
@@ -304,6 +414,21 @@ class Discretization:
         with an already existing name returns the existing field).
         """
 
+        # the body and, for faces that are not periodic, the periodic cell around it: the body plus a void frame of
+        # nb_void pixels on both sides of every such axis (Domain)
+        self.domain = cell
+        self.nb_body_pixels = tuple(map(int, nb_of_pixels_global))
+        nb_void = [0] * cell.domain_dimension
+        if len(cell.periodic_axes) < cell.domain_dimension:
+            body_pixel_size = cell.domain_size / np.asarray(self.nb_body_pixels)
+            nb_void = [0 if axis in cell.periodic_axes
+                       else max(1, int(np.ceil(cell.void_thickness / body_pixel_size[axis] - 1e-9)))
+                       for axis in range(cell.domain_dimension)]
+            nb_of_pixels_global = tuple(n + 2 * v for n, v in zip(self.nb_body_pixels, nb_void))
+            cell = PeriodicUnitCell(name=cell.name, domain_size=body_pixel_size * np.asarray(nb_of_pixels_global),
+                                    problem_type=cell.problem_type)
+        self.body_pixel_offset = tuple(nb_void)         # global index of the first pixel of the body
+
         self.cell = cell
         self.domain_dimension = cell.domain_dimension
         self.domain_size = cell.domain_size
@@ -311,6 +436,7 @@ class Discretization:
         self.nb_of_pixels_global = tuple(map(int, nb_of_pixels_global))
         # pixel properties
         self.pixel_size = self.domain_size / self.nb_of_pixels_global
+        self.body_origin = np.asarray(self.body_pixel_offset) * self.pixel_size    # the body's lower corner
         self.nb_nodes_per_pixel = None
         self.nodal_points_coordinates = None
         self.nb_vertices_per_pixel = 2 ** self.domain_dimension
@@ -635,6 +761,27 @@ class Discretization:
             import cupy
             return cupy.asarray(mask_xyz)
         return mask_xyz
+
+    # ------------------------------------------------------------------ the body and its faces (Domain)
+    def body_pixel_mask(self):
+        """Boolean mask ``[x, y(, z)]`` of the local pixels of the body (:func:`muFFTTO.constraints.body_pixel_mask`;
+        every pixel of a periodic cell)."""
+        return constraints.body_pixel_mask(self)
+
+    def face_node_mask(self, face, through_void=False):
+        """Boolean mask ``[n, x, y(, z)]`` of the local nodes on a face of the body
+        (:func:`muFFTTO.constraints.face_node_mask`)."""
+        return constraints.face_node_mask(self, face, through_void=through_void)
+
+    def boundary_constraints(self, prescribed=None, name='boundary_constraints'):
+        """The constraints of the clamped and sliding faces of the body, a
+        :class:`muFFTTO.constraints.NodalConstraints` (:func:`muFFTTO.constraints.boundary_constraints`)."""
+        return constraints.boundary_constraints(self, prescribed=prescribed, name=name)
+
+    def boundary_forces(self, tractions, name='boundary_forces'):
+        """The consistent nodal forces of constant tractions ``{face: t}`` on faces of the body, a field of the unknown
+        size (:func:`muFFTTO.constraints.boundary_forces`)."""
+        return constraints.boundary_forces(self, tractions, name=name)
 
     def get_nodal_points_coordinates_with_periodic_nodes(self):
         """Calculate coordinates of nodal points including periodic boundary nodes.

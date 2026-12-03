@@ -22,8 +22,9 @@ sections below.
 6. [Effective (homogenized) properties](#6-effective-homogenized-properties)
 7. [Topology optimization](#7-topology-optimization)
 8. [Adapted grids](#8-adapted-grids)
-9. [Notation and array conventions](#9-notation-and-array-conventions)
-10. [References](#references)
+9. [Bodies with faces: non-periodic boundary conditions](#9-bodies-with-faces-non-periodic-boundary-conditions)
+10. [Notation and array conventions](#10-notation-and-array-conventions)
+11. [References](#references)
 
 **The pipeline at a glance.** Almost every example follows the same steps:
 
@@ -1311,9 +1312,138 @@ versions work.
 
 ---
 
-## 9. Notation and array conventions
+## 9. Bodies with faces: non-periodic boundary conditions
 
-### 9.1 Index letters in variable names
+### 9.1 The body in a periodic cell
+
+The FFT needs a periodic cell. A body whose faces are not periodic is placed
+in one: the discretization surrounds it with a **void frame** (zero
+stiffness) on every face that is not periodic. The void separates the body
+from its periodic images, so these faces are free unless they are clamped.
+
+```python
+body = domain.Domain([1.0, 0.125], 'elasticity',
+                     boundaries={'left': 'clamped', 'bottom': 'free'},   # right, top: free
+                     void_thickness=0.0625)
+disc = domain.Discretization(body, nb_of_pixels_global=(64, 8),        # the pixels of the body
+                             element_type='bilinear_rectangle')
+s.s[..., disc.body_pixel_mask()] = 1.0                                   # material on the body only
+bc = disc.boundary_constraints()                                         # the clamp (u = 0)
+f = disc.boundary_forces({'right': [0.0, -1e-4]})                        # a traction
+M = preconditioners.CorrectedGreen(disc, C_ref, bc, formulation='small_strain')
+```
+
+| face kind | meaning |
+|---|---|
+| `'periodic'` | the body continues periodically (both faces of an axis, no frame) |
+| `'free'` | no constraint; a traction from `boundary_forces`, else traction free |
+| `'clamped'` | the value is prescribed on the face: all displacement components (or the temperature), zero unless set |
+| `'sliding'` | elasticity: the normal displacement is prescribed, the face slides in its plane (a symmetry plane) |
+
+A face that is not given is periodic, unless the opposite face is given: then
+it is free. Mixed periodicity, e.g. a layer periodic in $x$ on a clamped
+substrate, adds the frame in $y$ only.
+
+The frame has $\lceil t/h\rceil$ pixels (at least one) on both sides of every
+axis with faces of its own. Its thickness $t$ is physical: the smallest
+eigenvalue of the preconditioned system depends on the geometry and on $t$,
+not on $h$, if $t$ is fixed. `nb_of_pixels_global` counts the pixels of the
+body; `disc.nb_of_pixels_global` is then the whole grid, `disc.domain` the
+body, `disc.cell` the periodic cell, and the body starts at the pixel
+`disc.body_pixel_offset` (at the position `disc.body_origin`).
+
+### 9.2 Clamps and forces
+
+The prescribed dofs ($m$ of them, projection $P$ onto them, $Q = I - P$) are
+removed from the system; their values $u_D$ are lifted to the right-hand side
+(`constraints.NodalConstraints`):
+
+$$
+Q K Q\,u = Q f - Q K P u_D , \qquad u \leftarrow Q u + P u_D .
+$$
+
+`disc.boundary_constraints(prescribed={face: value})` fixes the nodes of every
+clamped (or sliding) face, on the **whole grid plane** of the face, through
+the void frame. The void has zero stiffness, so this does not change the
+problem, but the fixed dofs become full grid planes, which the corrected Green
+inverts by FFT (§9.3).
+
+`disc.boundary_forces({face: t})` gives the consistent nodal forces of a
+constant traction $t$: every pixel face on the face of the body passes $t$
+times its area in equal parts to its corners (the trapezoid rule), so the
+forces sum to $t$ times the area of the face.
+
+### 9.3 The corrected Green preconditioner
+
+With a reference material $\mathbb C_{\rm ref}$, $K_{\rm ref} = K(\mathbb C_{\rm ref})$
+and the Green operator $G = K_{\rm ref}^{+}$ (applied by FFT, the zero
+frequency omitted: $G N = 0$ for the translations $N$). The **projected
+Green** $Q G Q$ is not the inverse of the constrained reference problem,
+$Q G Q \neq (Q K_{\rm ref} Q)^{-1}$; its largest eigenvalue grows like $1/h$
+for a clamped face, and so does the number of CG iterations.
+
+The **corrected Green** (`preconditioners.CorrectedGreen`) is that inverse,
+
+$$
+M = (Q K_{\rm ref} Q)^{-1} \quad\text{on the free dofs} .
+$$
+
+Applying it to a residual $r$ means solving
+$K_{\rm ref} z + P\lambda = r$, $P z = 0$ ($\lambda$: the reactions of the
+reference problem at the fixed dofs). The first equation is solvable if
+$N^T(r - \lambda) = 0$, and then $z = G(r - \lambda) - N\mu$; $P z = 0$ gives
+the small bordered system
+
+$$
+\begin{bmatrix} S & P N \\ N^T P & 0 \end{bmatrix}
+\begin{bmatrix} \lambda \\ \mu \end{bmatrix}
+=
+\begin{bmatrix} P G r \\ N^T r \end{bmatrix},
+\qquad S = P G P ,
+$$
+
+with the **capacitance matrix** $S$ of the fixed dofs ($m \times m$,
+symmetric positive definite). This is the capacitance-matrix method of fast
+Poisson solvers on irregular domains (Buzbee et al. 1971; Proskurowski &
+Widlund 1976), used as a preconditioner. One application costs two Green
+applications and one solve with $S$; the translations are eliminated once
+($W = S^{-1} P N$). Properties:
+
+* **exact for the reference**: $M\,Q K_{\rm ref} Q = I$ on the free dofs;
+* **eigenvalues at most 1**: if $\mathbb C \le \mathbb C_{\rm ref}$ at every
+  quadrature point (void included), $Q K Q \le Q K_{\rm ref} Q$, so
+  $\lambda_{\max}(M\,Q K Q) \le 1$, for any fixed set and any $h$;
+* the system and its solution do not change, only the preconditioner.
+
+**Solving with $S$.** $G$ is translation invariant, so if the fixed dofs are
+full grid planes normal to one axis (one clamped face, or parallel faces),
+$S$ is block-circulant along the planes: the FFT over the planes turns it
+into one small block per in-plane wave number (as many rows as planes times
+components), the response to a unit force at one node of every plane. The
+solve is exact, needs one Green application per plane and component for the
+setup, and is essentially free afterwards (`solver='planes'`). Planes of
+several directions (the faces of a box) cross at the edges and break the
+invariance; then an inner PCG solves with $S$, each family of parallel planes
+inverted by its FFT (block Jacobi, the crossing dofs in every family that
+contains them). Arbitrary fixed dofs: $S$ assembled (one Green application per
+fixed dof) and factorized (`'dense'`, for few dofs), or an inner CG with $S$
+applied by one Green application per step (`'cg'`). An inner iteration must
+be accurate (default relative residual $10^{-8}$, or $10^{-6}$ with the FFT
+blocks): a loose inner solve makes the preconditioner change between outer
+iterations, and the outer CG breaks down.
+
+The fixed dofs are gathered on every MPI rank (a vector of length $m$), so the
+small algebra is the same on every rank while the Green applications stay
+distributed; on the GPU the Green applications run on the device.
+
+Examples (`examples/boundary_conditions/`): a 2D cantilever (clamped line,
+FFT along it, against Timoshenko's beam theory), a 3D box clamped on all faces
+(inner PCG), a layer periodic in $x$ on a clamped substrate. Each prints the
+iterations of the projected and the corrected Green under refinement.
+
+## 10. Notation and array conventions
+
+### 10.1 Index letters in variable names
 
 Variable names carry their array layout as a suffix. For example,
 `u_inxyz` has `.s` shape `[i, n, x, y, z]`.
@@ -1330,7 +1460,7 @@ Variable names carry their array layout as a suffix. For example,
 | `i, j, k` **after** `n` in stencils (`_dqnijk`) | pixel offsets 0/1 per direction | 2 each |
 | `1` | a size-1 axis (scalar) | 1 |
 
-### 9.2 Field shapes (`.s` view)
+### 10.2 Field shapes (`.s` view)
 
 | field | shape | factory |
 |---|---|---|
@@ -1344,7 +1474,7 @@ Variable names carry their array layout as a suffix. For example,
 | Jacobi scaling $D^{-1/2}$ | `[f, n, x, y(, z)]` | `get_preconditioner_Jacobi_mugrid` |
 | gradient stencil `B_grad_at_pixel_dqnijk` | `[d, q, n, 2, 2(, 2)]` | element data |
 
-### 9.3 Glossary
+### 10.3 Glossary
 
 | term | meaning |
 |---|---|

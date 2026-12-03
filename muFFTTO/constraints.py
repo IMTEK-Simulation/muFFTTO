@@ -2,7 +2,8 @@
 constraints.py
 ==============
 Prescribed values on individual degrees of freedom (dofs) of a nodal field,
-e.g. fixed or prescribed displacements of selected nodes.
+e.g. fixed or prescribed displacements of selected nodes, and the faces of a
+body (:class:`muFFTTO.domain.Domain`): the clamps and the forces on its faces.
 
 Notation (François)
 -------------------
@@ -15,6 +16,18 @@ K u = b is solved on the free dofs only,
     Q K Q u = Q b - Q K P(u_D),
 
 and the full solution is u = Q(u) + P(u_D).
+
+Faces of a body
+---------------
+A :class:`muFFTTO.domain.Domain` with faces that are not periodic is computed
+on a periodic cell: the body plus a void frame. :func:`boundary_constraints`
+fixes the nodes of every clamped (or sliding) face on the whole grid plane of
+the face, the part in the void frame included. The void has zero stiffness,
+so this does not change the problem, but the fixed set becomes a set of full
+grid planes: the corrected Green preconditioner
+(:class:`muFFTTO.preconditioners.CorrectedGreen`) then solves its capacitance
+system by an FFT over the planes. :func:`boundary_forces` gives the consistent
+nodal forces of constant tractions on the faces.
 
 Efficiency
 ----------
@@ -263,3 +276,149 @@ class NodalConstraints:
     def __repr__(self):
         return (f"{self.__class__.__name__}(name='{self.name}', "
                 f"nb_constrained_dofs={self.nb_constrained_dofs}, device='{self.device}')")
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# faces of a body (muFFTTO.domain.Domain)
+# ----------------------------------------------------------------------------------------------------------------------
+def body_pixel_mask(discretization):
+    """Boolean mask ``[x, y(, z)]`` of the local pixels that belong to the body (numpy; every pixel of a periodic
+    cell, the pixels inside the void frame of a :class:`muFFTTO.domain.Domain`)."""
+    icoords = np.asarray(to_host(discretization.fft.icoords))                  # global pixel index [dim, x, y(, z)]
+    mask = np.ones(icoords.shape[1:], dtype=bool)
+    for axis, (offset, size) in enumerate(zip(discretization.body_pixel_offset, discretization.nb_body_pixels)):
+        mask &= (icoords[axis] >= offset) & (icoords[axis] < offset + size)
+    return mask
+
+
+def _node_indices(discretization):
+    """Global position of every local node in pixel units ``[dim, n, x, y(, z)]`` (node n of pixel i at i + o_n)."""
+    icoords = np.asarray(to_host(discretization.fft.icoords)).astype(float)
+    dim = discretization.domain_dimension
+    with discretization.regular_grid():
+        coordinates = np.asarray(to_host(discretization.get_nodal_points_coordinates().s))    # [dim, n, x, y(, z)]
+    first_pixel = coordinates[(slice(None), slice(None)) + (0,) * dim]
+    offsets = (first_pixel - first_pixel[:, :1]) / np.asarray(discretization.pixel_size)[:, None]   # [dim, n]
+    return icoords[:, np.newaxis] + offsets[(...,) + (np.newaxis,) * dim]
+
+
+def face_node_mask(discretization, face, through_void=False):
+    """Boolean mask ``[n, x, y(, z)]`` of the local nodes on the plane of a face of the body (numpy).
+
+    Parameters
+    ----------
+    discretization : muFFTTO.domain.Discretization
+        On a :class:`muFFTTO.domain.Domain` whose ``face`` is not periodic.
+    face : str
+        ``'left'``, ``'right'``, ``'bottom'``, ``'top'``, ``'back'`` or ``'front'``.
+    through_void : bool, optional
+        False (default): the nodes of the face of the body, its edges included. True: the whole grid plane of the
+        face, through the void frame.
+    """
+    domain = discretization.domain
+    axis, side = domain.face_axis(face)
+    if domain.boundaries[face] == 'periodic':
+        raise ValueError(f'Face {face!r} is periodic: it has no nodes of its own')
+    position = _node_indices(discretization)                                   # [dim, n, x, y(, z)]
+    plane = discretization.body_pixel_offset[axis] + side * discretization.nb_body_pixels[axis]
+    mask = np.abs(position[axis] - plane) < 1e-6
+    if not through_void:
+        for other in range(discretization.domain_dimension):
+            if other != axis and other not in domain.periodic_axes:
+                lower = discretization.body_pixel_offset[other]
+                upper = lower + discretization.nb_body_pixels[other]
+                mask &= (position[other] > lower - 1e-9) & (position[other] < upper + 1e-9)
+    return mask
+
+
+def boundary_constraints(discretization, prescribed=None, name='boundary_constraints'):
+    """The constraints of the clamped and sliding faces of the body, a :class:`NodalConstraints`.
+
+    Every such face fixes its whole grid plane, through the void frame (zero stiffness: the same problem; the
+    fixed set is a set of full planes, see the module docstring). A clamped face fixes all components (or the
+    temperature), a sliding face the component normal to it. Nodes shared by two faces (edges) take the value of the
+    later face in the order left, right, bottom, top, back, front.
+
+    Parameters
+    ----------
+    discretization : muFFTTO.domain.Discretization
+        On a :class:`muFFTTO.domain.Domain` with at least one clamped or sliding face.
+    prescribed : dict, optional
+        ``face: value``. Clamped face: the displacement vector of the face (or the temperature), sliding face: its
+        normal displacement. Default 0 on every face. Change later with
+        :meth:`NodalConstraints.set_prescribed_values`.
+    name : str, optional
+        Prefix of the work fields.
+    """
+    domain = discretization.domain
+    if not any(kind in ('clamped', 'sliding') for kind in domain.boundaries.values()):
+        raise ValueError('The domain has no clamped or sliding face')
+    prescribed = dict(prescribed or {})
+    shape = tuple(discretization.unknown_size)                                 # [f, n, x, y(, z)]
+    mask = np.zeros(shape, dtype=bool)
+    values = np.zeros(shape)
+    for face in domain.faces(discretization.domain_dimension):
+        kind = domain.boundaries[face]
+        if kind not in ('clamped', 'sliding'):
+            if face in prescribed:
+                raise ValueError(f'Face {face!r} is {kind!r}: it has no prescribed value')
+            continue
+        plane = face_node_mask(discretization, face, through_void=True)       # [n, x, y(, z)]
+        components = list(range(shape[0])) if kind == 'clamped' else [domain.face_axis(face)[0]]
+        value = np.broadcast_to(np.asarray(prescribed.get(face, 0.0), dtype=float), (len(components),))
+        for component, component_value in zip(components, value):
+            mask[component] |= plane
+            values[component][plane] = component_value
+    return NodalConstraints.from_mask(discretization, constrained_mask=mask, prescribed_values=values, name=name)
+
+
+def boundary_forces(discretization, tractions, name='boundary_forces'):
+    """The consistent nodal forces of constant tractions on faces of the body, a field of the unknown size.
+
+    The traction ``t`` (force per area; conductivity: the normal flux into the body) acts on the face of the body,
+    of area ``A``; every pixel face on it passes ``t`` times its area in equal parts to its corners, so the forces
+    sum to ``t A``. Elements with one node per pixel on the regular grid.
+
+    Parameters
+    ----------
+    discretization : muFFTTO.domain.Discretization
+        On a :class:`muFFTTO.domain.Domain`.
+    tractions : dict
+        ``face: t``, ``t`` a vector of ``d`` components (elasticity) or a number (conductivity), on free or sliding
+        faces.
+    name : str, optional
+        Name of the returned field (overwritten at every call with that name).
+    """
+    if discretization.nb_nodes_per_pixel != 1:
+        raise NotImplementedError('boundary_forces: elements with one node per pixel')
+    if discretization.grid.is_adapted:
+        raise NotImplementedError('boundary_forces: the faces of an adapted grid are not implemented yet')
+    domain = discretization.domain
+    forces = discretization.get_unknown_size_field(name=name)
+    forces.s[...] = 0.0
+    nb_components = int(discretization.unknown_size[0])
+    position = _node_indices(discretization)[:, 0]                             # [dim, x, y(, z)], node n = 0
+    for face, traction in tractions.items():
+        kind = domain.boundaries[face]
+        if kind not in ('free', 'sliding'):
+            raise ValueError(f'Face {face!r} is {kind!r}: tractions act on free or sliding faces')
+        traction = np.broadcast_to(np.asarray(traction, dtype=float), (nb_components,))
+        axis, _ = domain.face_axis(face)
+        on_face = face_node_mask(discretization, face)[0]                       # [x, y(, z)]
+        area = np.where(on_face, 1.0, 0.0)                                     # the area of the face of every node
+        for other in range(discretization.domain_dimension):
+            if other == axis:
+                continue
+            h = discretization.pixel_size[other]
+            if other in domain.periodic_axes:
+                area = area * h
+            else:                                       # trapezoid: half a pixel at the edges of the face
+                lower = discretization.body_pixel_offset[other]
+                upper = lower + discretization.nb_body_pixels[other]
+                edge = (np.abs(position[other] - lower) < 1e-6) | (np.abs(position[other] - upper) < 1e-6)
+                area = area * np.where(edge, 0.5 * h, h)
+        xp = cupy if discretization.device == 'gpu' else np
+        for component in range(nb_components):
+            forces.s[component, 0] += xp.asarray(traction[component] * area)
+    discretization.fft.communicate_ghosts(forces)
+    return forces

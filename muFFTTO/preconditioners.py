@@ -14,6 +14,9 @@ discretization) and has the method ``apply(r, z)``:
   ``2 mu I_sym`` (:func:`isotropic_identity`): the Jacobi diagonal carries the local magnitude.
 * :class:`Dual` -- the dual preconditioner ``G K(C_ref C^-1 C_ref) G``: Green applied before and after the stiffness
   of the dual material ``C_ref C(x)^-1 C_ref`` (:func:`dual_material`), with ``C_ref`` the stiff (solid) tangent.
+* :class:`CorrectedGreen` -- with prescribed dofs (clamped faces): the Green preconditioner of the constrained
+  reference problem, ``(Q K_ref Q)^-1`` on the free dofs (capacitance matrix of the fixed dofs, solved by an FFT
+  over clamped planes, dense, or by an inner CG).
 * The geometric multigrid (V-cycle) is :class:`muFFTTO.multigrid.Multigrid`.
 
 Adapted grids (:mod:`muFFTTO.grids`): the system matrix is ``K = B^T W C~ B`` on the regular grid with the
@@ -232,6 +235,274 @@ class Dual(mugrid_preconditioners.Preconditioner):
             d.apply_system_matrix_mugrid(material_data_field=self.dual_material, input_field_inxyz=work_1,
                                          output_field_inxyz=work_2, formulation=self.formulation)
         self.green.apply(work_2, z)
+
+
+class CorrectedGreen(mugrid_preconditioners.Preconditioner):
+    """
+    Green preconditioner of the constrained reference problem, ``z = (Q K_ref Q)^-1 r`` on the free dofs.
+
+    With prescribed dofs (projection ``P``, ``Q = I - P``) CG solves ``Q K Q u = Q b``. The projected Green
+    ``Q G Q`` (:class:`Green` and :meth:`muFFTTO.constraints.NodalConstraints.project_preconditioner`) is not the
+    inverse of the constrained reference problem: its largest eigenvalue grows like ``1/h`` for a clamped face, and so
+    does the number of CG iterations. This preconditioner is that inverse (the capacitance-matrix method of fast
+    Poisson solvers, Buzbee et al. 1971, used as a preconditioner): for ``C <= C_ref`` everywhere (void included) the
+    eigenvalues of the preconditioned system are at most 1, for any set of prescribed dofs and pixel size, and the
+    number of iterations does not grow under refinement. The system and its solution do not change.
+
+    Applying it means solving the saddle-point problem ``K_ref z + P lambda = r``, ``P z = 0`` with the Green
+    operator ``G`` (``K_ref`` is singular on the ``nb`` translations ``N``, which ``G`` omits): ``z = G (r - lambda) -
+    N mu`` with the reaction ``lambda`` at the fixed dofs and ``mu`` from the small bordered system
+
+        [S    P N] [lambda]   [P G r]
+        [N^T P  0] [ mu   ] = [N^T r],     S = P G P   (the capacitance matrix, m x m, symmetric positive definite)
+
+    of the ``m`` fixed dofs. One application costs two Green applications and one solve with ``S``:
+
+    * ``'planes'``: the fixed dofs are full grid planes (the clamped faces of a :class:`muFFTTO.domain.Domain`,
+      :meth:`muFFTTO.domain.Discretization.boundary_constraints`). Parallel planes: ``S`` is block-circulant along
+      them and is inverted exactly by an FFT over the planes (setup: one Green application per plane and component).
+      Planes of several directions (the faces of a box): inner PCG, each family of parallel planes inverted by its
+      FFT (block Jacobi; dofs at the crossings belong to every family that contains them).
+    * ``'dense'``: ``S`` assembled (one Green application per fixed dof) and factorized; for few fixed dofs.
+    * ``'cg'``: inner CG with ``S`` applied by one Green application per step, for any fixed set.
+    * ``'auto'`` (default): ``'planes'`` if the fixed dofs are full planes, else ``'dense'`` up to 1000 fixed dofs,
+      else ``'cg'``.
+
+    An inner iteration must be accurate (relative residual ``tol``; a loose inner solve makes the preconditioner
+    change between outer iterations, and the outer CG breaks down).
+
+    Parameters
+    ----------
+    discretization : muFFTTO.domain.Discretization
+    reference_material : ndarray
+        Homogeneous reference tangent (as for :class:`Green`); ``C <= C_ref`` gives eigenvalues at most 1.
+    constraints : muFFTTO.constraints.NodalConstraints
+        The prescribed dofs, those of the outer CG (prescribed values do not matter: they enter the right-hand side).
+    formulation : str, optional
+        ``'small_strain'`` for elasticity, as for the system matrix.
+    solver : str, optional
+        ``'auto'``, ``'planes'``, ``'dense'`` or ``'cg'`` (see above).
+    tol : float, optional
+        Relative residual of the inner iterations (default: 1e-8 for ``'cg'``, 1e-6 for the inner PCG of planes in
+        several directions).
+    name : str, optional
+        Prefix of the work fields.
+
+    Attributes
+    ----------
+    nb_fixed : int
+        ``m``, the number of fixed dofs.
+    solver : str
+        The solve of ``S`` that is used (``'planes'``, ``'dense'`` or ``'cg'``).
+    inner_iterations : list of int
+        The iterations of the inner (P)CG in every application (empty for an exact solve of ``S``).
+
+    Notes
+    -----
+    The fixed dofs are gathered on every MPI rank (a vector of length ``m``, the nodes on the clamped faces), so the
+    small algebra (FFT over the planes, dense factorization, inner CG) is the same on every rank, while the Green
+    applications stay distributed. On the GPU the Green applications run on the device and the vectors of length
+    ``m`` on the host.
+    """
+
+    DENSE_LIMIT = 1000
+
+    def __init__(self, discretization, reference_material, constraints, formulation=None, solver='auto', tol=None,
+                 name='corrected-green'):
+        disc = discretization
+        self.discretization = disc
+        self.constraints = constraints
+        self.green = Green(disc, reference_material, formulation=formulation, name=name + '-green')
+        self.inner_iterations = []
+        self._fields = {key: disc.get_unknown_size_field(name=f'{name}-{key}') for key in ('E', 'GE', 'Gr', 'w')}
+        self._comm = disc.communicator.mpi4py_comm if disc.communicator.size > 1 else None
+        self.nb_components = int(disc.unknown_size[0])
+        self._setup_global_numbering()
+        if self.nb_fixed == 0:
+            raise ValueError('CorrectedGreen needs prescribed dofs (else use Green)')
+
+        # the translations at the fixed dofs, B = P N [m, nb]
+        self._B = np.stack([(self.dofs[0] == c).astype(float) for c in range(self.nb_components)], axis=1)
+        families = self._plane_families() if solver in ('auto', 'planes') else None
+        if solver == 'planes' and families is None:
+            raise ValueError("solver='planes': the fixed dofs are not full grid planes")
+        if solver == 'auto':
+            solver = 'planes' if families else ('dense' if self.nb_fixed <= self.DENSE_LIMIT else 'cg')
+        if solver not in ('planes', 'dense', 'cg'):
+            raise ValueError(f"Unknown solver {solver!r}; choose from 'auto', 'planes', 'dense', 'cg'")
+        self.solver = solver
+        self.tol = tol if tol is not None else (1e-8 if solver == 'cg' else 1e-6)
+        if solver == 'planes':
+            self._families = [self._family_symbol(axis, rows) for axis, rows in families]
+        elif solver == 'dense':
+            self._factor = self._assemble_and_factorize()
+        # elimination of the translations: W = S^-1 B, mu = (B^T W)^-1 (B^T S^-1 g - N^T r)
+        self._W = np.stack([self._solve_S(self._B[:, c], tol=min(self.tol, 1e-10))
+                            for c in range(self.nb_components)], axis=1)
+        self._BW_inv = np.linalg.inv(self._B.T @ self._W)
+        self.inner_iterations = []
+
+    # ---------------------------------------------------------------- the fixed dofs, on every rank
+    def _setup_global_numbering(self):
+        """``self.dofs [2 + d, m]``: the global indices (component, node, pixel) of all fixed dofs, sorted; the
+        positions of this rank's dofs in that order (for gather / scatter). The local dofs and their indices into
+        ``field.s`` are those of the constraints (``_dofs_local``, ``_indices``), in the same order."""
+        disc = self.discretization
+        local = np.asarray(self.constraints._dofs_local).reshape(-1, 2 + disc.domain_dimension).copy()
+        local[:, 2:] += np.asarray(disc.fft.subdomain_locations)
+        self._global_shape = (int(disc.unknown_size[0]), disc.nb_nodes_per_pixel) + tuple(disc.nb_of_pixels_global)
+        flat_local = np.ravel_multi_index(tuple(local.T), self._global_shape) if len(local) else np.zeros(0, int)
+        flat_all = np.concatenate(self._comm.allgather(flat_local)) if self._comm is not None else flat_local
+        sizes = self._comm.allgather(len(flat_local)) if self._comm is not None else [len(flat_local)]
+        order = np.argsort(flat_all, kind='stable')
+        self._position = np.empty_like(order)
+        self._position[order] = np.arange(len(order))          # place of every gathered entry in the sorted order
+        rank = self._comm.rank if self._comm is not None else 0
+        start = int(np.sum(sizes[:rank]))
+        self._my_positions = self._position[start:start + len(flat_local)]
+        self.nb_fixed = len(flat_all)
+        self.dofs = np.stack(np.unravel_index(flat_all[order], self._global_shape)) if self.nb_fixed else None
+
+    def _gather(self, field):
+        """The values of ``field`` at the fixed dofs, a host vector of length m in the global order."""
+        local = np.asarray(tensor_operations.to_host(field.s[self.constraints._indices]), dtype=float)
+        values = np.concatenate(self._comm.allgather(local)) if self._comm is not None else local
+        out = np.empty(self.nb_fixed)
+        out[self._position] = values
+        return out
+
+    def _scatter(self, values, field):
+        """``field = E values``: zero, with ``values`` (global order) at the fixed dofs of this rank."""
+        field.s[...] = 0.0
+        if len(self._my_positions):
+            xp = tensor_operations.get_array_module(field.s)
+            field.s[self.constraints._indices] = xp.asarray(values[self._my_positions])
+
+    def _apply_S(self, y):
+        """``S y = P G P y``: one Green application."""
+        self._scatter(y, self._fields['E'])
+        self.green.apply(self._fields['E'], self._fields['GE'])
+        return self._gather(self._fields['GE'])
+
+    # ---------------------------------------------------------------- full grid planes
+    def _plane_families(self):
+        """The fixed dofs as full grid planes: ``[(axis, rows)]``, one entry per normal axis with ``rows`` the
+        (plane index, component) of its planes; None if the fixed dofs are not a union of full planes."""
+        disc = self.discretization
+        if disc.nb_nodes_per_pixel != 1:
+            return None
+        grid = np.asarray(disc.nb_of_pixels_global)
+        component, pixel = self.dofs[0], self.dofs[2:]
+        covered = np.zeros(self.nb_fixed, dtype=bool)
+        families = []
+        for axis in range(disc.domain_dimension):
+            plane_size = int(np.prod(np.delete(grid, axis)))
+            rows = []
+            for c in range(self.nb_components):
+                planes, counts = np.unique(pixel[axis][component == c], return_counts=True)
+                for p in planes[counts == plane_size]:
+                    rows.append((int(p), c))
+                    covered |= (component == c) & (pixel[axis] == p)
+            if rows:
+                families.append((axis, rows))
+        return families if covered.all() else None
+
+    def _family_symbol(self, axis, rows):
+        """The FFT inverse of ``S`` restricted to one family of parallel planes (normal ``axis``, ``rows`` (plane,
+        component)): the response of ``S`` to a unit force at the node 0 of every row, its FFT over the plane, a
+        ``rows x rows`` block per wave number, inverted."""
+        disc = self.discretization
+        in_plane = [a for a in range(disc.domain_dimension) if a != axis]
+        shape = tuple(disc.nb_of_pixels_global[a] for a in in_plane)
+        flat_sorted = np.ravel_multi_index(tuple(self.dofs), self._global_shape)
+        index = np.empty((len(rows),) + shape, dtype=np.intp)
+        grids = np.meshgrid(*[np.arange(n) for n in shape], indexing='ij')
+        for k, (plane, component) in enumerate(rows):
+            pixel = [None] * disc.domain_dimension
+            pixel[axis] = np.full(shape, plane)
+            for a, g in zip(in_plane, grids):
+                pixel[a] = g
+            flat = np.ravel_multi_index((np.full(shape, component), np.zeros(shape, int), *pixel), self._global_shape)
+            index[k] = np.searchsorted(flat_sorted, flat)
+        kernel = np.empty((len(rows), len(rows)) + shape)
+        unit = np.zeros(self.nb_fixed)
+        for l in range(len(rows)):
+            unit[index[(l,) + (0,) * len(shape)]] = 1.0
+            kernel[:, l] = self._apply_S(unit)[index]
+            unit[:] = 0.0
+        axes = tuple(range(2, 2 + len(shape)))
+        symbol = np.moveaxis(np.fft.fftn(kernel, axes=axes), (0, 1), (-2, -1))       # [w..., k, l]
+        symbol = 0.5 * (symbol + np.conj(np.swapaxes(symbol, -1, -2)))
+        return index, np.linalg.inv(symbol)
+
+    def _apply_family(self, index, symbol_inv, g):
+        """``S_family^-1 g`` on the dofs of one family (an array over its rows and in-plane nodes)."""
+        axes = tuple(range(1, index.ndim))
+        g_hat = np.moveaxis(np.fft.fftn(g[index], axes=axes), 0, -1)                    # [w..., l]
+        return np.real(np.fft.ifftn(np.moveaxis(np.einsum('...kl,...l->...k', symbol_inv, g_hat), -1, 0), axes=axes))
+
+    def _apply_families(self, g):
+        """One family: the exact ``S^-1 g``; several: the block-Jacobi sum over the families (overlapping)."""
+        out = np.zeros_like(g)
+        for index, symbol_inv in self._families:
+            np.add.at(out, index, self._apply_family(index, symbol_inv, g))
+        return out
+
+    # ---------------------------------------------------------------- solves with S
+    def _assemble_and_factorize(self):
+        import scipy.linalg
+        S = np.empty((self.nb_fixed, self.nb_fixed))
+        unit = np.zeros(self.nb_fixed)
+        for j in range(self.nb_fixed):
+            unit[j] = 1.0
+            S[:, j] = self._apply_S(unit)
+            unit[j] = 0.0
+        return scipy.linalg.cho_factor(0.5 * (S + S.T))
+
+    def _solve_S(self, g, tol=None):
+        """``S^-1 g``: exact (one family of planes, dense) or by an inner (P)CG to the relative residual ``tol``."""
+        if self.solver == 'dense':
+            import scipy.linalg
+            return scipy.linalg.cho_solve(self._factor, g)
+        if self.solver == 'planes' and len(self._families) == 1:
+            return self._apply_families(g)
+        precondition = self._apply_families if self.solver == 'planes' else (lambda residual: residual)
+        tol = self.tol if tol is None else tol
+        x, residual = np.zeros_like(g), g.copy()
+        z = precondition(residual)
+        direction, rz, target = z.copy(), residual @ z, tol * np.linalg.norm(g)
+        iterations = 0
+        while np.linalg.norm(residual) > target:
+            if iterations == 10 * self.nb_fixed + 100:
+                raise RuntimeError(f'CorrectedGreen: the inner CG did not converge (tol {tol:g})')
+            image = self._apply_S(direction)
+            alpha = rz / (direction @ image)
+            x += alpha * direction
+            residual -= alpha * image
+            z = precondition(residual)
+            rz, rz_old = residual @ z, rz
+            direction = z + (rz / rz_old) * direction
+            iterations += 1
+        self.inner_iterations.append(iterations)
+        return x
+
+    # ---------------------------------------------------------------- application
+    def apply(self, r, z):
+        disc = self.discretization
+        Gr, w = self._fields['Gr'], self._fields['w']
+        self.green.apply(r, Gr)                                              # G r
+        x = self._solve_S(self._gather(Gr))                                  # S^-1 P G r
+        N_r = np.array([float(disc.mpi_reduction.sum(np.asarray(float(r.s[c].sum()))))
+                        for c in range(self.nb_components)])                 # N^T r
+        mu = self._BW_inv @ (self._B.T @ x - N_r)
+        reaction = x - self._W @ mu                                          # lambda
+        self._scatter(reaction, w)
+        w.s[...] = r.s - w.s                                                 # r - lambda
+        self.green.apply(w, z)                                               # G (r - lambda)
+        for c in range(self.nb_components):
+            z.s[c] -= mu[c]                                                  # - N mu
+        self.constraints.apply_free_node_projection(z)                       # P z = 0 (round-off)
+        disc.fft.communicate_ghosts(z)
 
 
 def isotropic_identity(dim):

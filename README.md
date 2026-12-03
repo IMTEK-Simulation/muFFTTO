@@ -71,12 +71,13 @@ the PyPI Open MPI; `export OMPI_MCA_pml=ob1` silences it.
 
 | Module | Description |
 |--------|-------------|
-| `domain.py` | Core classes `PeriodicUnitCell` and `Discretization` for setting up the computational domain, fields, and operators |
+| `domain.py` | Core classes `PeriodicUnitCell`, `Domain` (a body with periodic, free, clamped or sliding faces, computed in a void frame) and `Discretization` for setting up the computational domain, fields, and operators |
+| `constraints.py` | Prescribed dofs (`NodalConstraints`: projection and lifting for CG, MPI, GPU); the clamps and forces on the faces of a `Domain` |
 | `topology_optimization.py` | Objective functions, sensitivity analysis (adjoint method), and phase-field potentials for elasticity |
 | `topology_optimization_conductivity.py` | Topology optimization for thermal conductivity problems |
 | `solvers.py` | Preconditioned conjugate gradient (PCG) and Adam optimizer for solving linear systems and optimization problems |
 | `solvers_nonlinear.py` | Nonlinear solver implementations for advanced optimization |
-| `preconditioners.py` | Green, Jacobi, Green-Jacobi and Dual preconditioners for CG (regular and adapted grids) |
+| `preconditioners.py` | Green, Jacobi, Green-Jacobi and Dual preconditioners for CG (regular and adapted grids); `CorrectedGreen` for clamped faces (the inverse of the clamped reference problem) |
 | `multigrid.py` | Geometric multigrid V-cycle preconditioner for elasticity (MPI, GPU; regular and adapted grids) |
 | `discretization_library.py` | Shape function gradient matrices for various element types (linear triangles, bilinear rectangles, trilinear hexahedra) |
 | `material_models.py` | Abstract base classes and implementations for material constitutive models |
@@ -117,6 +118,10 @@ The `examples/` directory contains working examples organized by topic:
 **Adapted Grids** (`examples/grid_adaptation/`)
 - Interface-fitted grids (`grid='adapted'`, `grid_adaptation.zecevic` / `snap`) against a fine regular grid; grids
   deformed by an analytic map; the five preconditioners (Green, Jacobi, Green-Jacobi, Dual, multigrid) on a fitted grid
+
+**Boundary Conditions** (`examples/boundary_conditions/`)
+- Bodies with clamped and free faces (`domain.Domain`): a 2D cantilever against beam theory, a 3D box clamped on all
+  faces, a layer periodic in x on a clamped substrate; the projected and the corrected Green preconditioner
 
 **Internal Contact** (`examples/internal_contact/`)
 - Contact mechanics and third-medium interaction problems

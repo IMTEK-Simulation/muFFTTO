@@ -78,6 +78,26 @@ Unreleased
   - Tests in `test/test_grids.py` (Hessian, Laplacian, hourglass control, TO; 2 MPI ranks, GPU),
     `test_density_filter.py`, `test_error_bounds.py`, `test_sparse_assembly.py`.
 
+* Non-periodic boundary conditions, steps B1-B3 of the restructuring (`docs/theory.md` section 9).
+  - New `domain.Domain(domain_size, problem_type, boundaries={face: kind}, void_thickness=t)`: a body whose faces
+    are `'periodic'`, `'free'`, `'clamped'` or `'sliding'` (a face that is not given is periodic, or free opposite a
+    given one). `Discretization(body, nb_of_pixels_global=<pixels of the body>)` computes on the body surrounded by a
+    void frame of `ceil(t / h)` pixels on every face that is not periodic (`disc.domain`, `disc.nb_body_pixels`,
+    `disc.body_pixel_offset`, `disc.body_origin`). `PeriodicUnitCell` is a domain with all faces periodic
+    (unchanged).
+  - `disc.body_pixel_mask()`, `disc.face_node_mask(face, through_void=False)`, `disc.boundary_constraints(prescribed)`
+    (a `NodalConstraints` that fixes the whole grid plane of every clamped or sliding face, through the void frame),
+    `disc.boundary_forces({face: traction})` (consistent nodal forces); also as functions in `constraints.py`.
+  - New `preconditioners.CorrectedGreen(disc, C_ref, constraints)`: the inverse of the clamped reference problem
+    `(Q K_ref Q)^-1` by the capacitance matrix of the fixed dofs, solved by an FFT over full clamped planes, an
+    inner PCG with the plane FFTs (planes of several directions), dense or by inner CG. Eigenvalues at most 1 for
+    `C <= C_ref`; the number of CG iterations does not grow under refinement (the projected Green's does). MPI and
+    GPU. Ported from the corrected-Green study (`muFFTTO-dual-preconditioner`, `linear_elastic_mesh_study`).
+  - Examples `examples/boundary_conditions/` (2D cantilever, 3D clamped box, layer on a substrate), tests
+    `test/test_boundaries.py` (the Domain API reproduces the hand-built cantilever, beam theory, exact inverse of the
+    reference, spectrum bounded by 1, mesh independence, 2 MPI ranks, GPU).
+  - Not yet: faces of adapted grids (`boundary_forces` raises), forces for elements with several nodes per pixel.
+
 * Direct solution of (finite-strain) cell problems, serial:
   - `muFFTTO/direct_solvers.py`: symmetric sparse factorisation with the inertia (number of negative eigenvalues);
     backends SciPy (default, SuperLU without pivoting, pip-installable), MUMPS and cuDSS (optional).
