@@ -40,7 +40,9 @@ On a discretization with ``grid='adapted'`` (:mod:`muFFTTO.grids`) the levels ho
 the scale: the fine level the pulled-back tangent ``C~ = J F^-1 (s C_0) F^-T`` of the regular grid (its stiffness is
 the system matrix of the physical grid), the coarse levels -- regular grids -- the average of ``C~`` by the rules
 above. The usage is the same (write ``scale``, call ``setup``); ``lambda_max`` comes from the power iteration
-(the bound needs the material ``s C_0``). Not with the fused operator, single precision or one-point coarse levels.
+(the bound needs the material ``s C_0``). Not with the fused operator or single precision. One-point hexahedra with
+hourglass control: the fine level adds the hourglass stiffness of the physical grid (of ``s C_0``,
+:mod:`muFFTTO.hourglass_control`), one-point coarse levels that of the regular grid with their tangent.
 
 Usage
 -----
@@ -217,6 +219,9 @@ class Level:
             assert not fused and self.dtype == np.float64, 'the tensor material needs the double-precision stencils'
             self.material = discretization.get_material_data_size_field_mugrid(name=self.TENSOR_FIELD)
             self.stress = discretization.get_gradient_size_field(name='grad_field_temporary')   # the shared scratch
+            # the hourglass control of an adapted grid pulls the material back itself: it gets s C_0
+            self.hourglass_material = (ScaledMaterial([(self.scale, C_0)]) if discretization.grid.is_adapted
+                                       else self.material)
         elif fused:
             lam_0, mu_0 = float(C_0[0, 0, 1, 1]), float(C_0[0, 1, 0, 1])
             identity = np.eye(self.dim)
@@ -234,6 +239,7 @@ class Level:
             self.material = ScaledMaterial([(self.scale, C_0)])
             assert self.material.minor_symmetric, 'C_0 must be minor symmetric (C_ijkl = C_ijlk)'
             self.stress = discretization.get_gradient_size_field(name='grad_field_temporary')   # the shared scratch
+            self.hourglass_material = self.material
         self.x = self.vector('mg_x') if own_solution_fields else None
         self.b = self.vector('mg_b') if own_solution_fields else None
         self.r = self.d = self.t = self.dinv = self.power = None
@@ -267,7 +273,7 @@ class Level:
         ``Discretization.apply_system_matrix_mugrid`` for small strains, with the three ghost exchanges the
         stencils need (x, the stress, the hourglass strain) instead of six or seven. Under MPI every exchange is a
         message, and the cycle applies A ten times per iteration. Tensor material: B^T W C~ : B x (the operators of
-        the regular grid, the full gradient)."""
+        the regular grid, the full gradient; + the hourglass control of the level's grid)."""
         disc = self.disc
         disc.fft.communicate_ghosts(x)
         if self.fused:
@@ -278,7 +284,7 @@ class Level:
         disc.fft.communicate_ghosts(self.stress)
         disc.gradient_op.transpose(quadrature_point_field=self.stress, nodal_field=y, weights=disc.quadrature_weights)
         if disc.hourglass_control is not None:
-            disc.hourglass_control.add_stiffness(self.material, x, y, exchange_ghosts=False)
+            disc.hourglass_control.add_stiffness(self.hourglass_material, x, y, exchange_ghosts=False)
 
     def global_sum(self, local_value):
         return self.disc.communicator.sum(np.float64(float(local_value)))
@@ -361,8 +367,6 @@ class Multigrid:
             if operator != 'stencil' or precision != 'double' or lmax != 'power':
                 raise NotImplementedError("Multigrid with a tensor material (adapted grids): operator='stencil', "
                                           "precision='double' and lmax='power' only")
-            if discretization.hourglass_control is not None or (coarse_element or '').endswith('_hg'):
-                raise NotImplementedError('Multigrid with a tensor material (adapted grids): no hourglass control')
         self.lmax = lmax
         self._lmax_bounds = {}                                  # bound per kind of level (see _lmax_bound)
         self.degree = degree

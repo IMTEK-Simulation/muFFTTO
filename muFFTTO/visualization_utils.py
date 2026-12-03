@@ -9,10 +9,13 @@ plot_field_on_grid
 plot_deformed_solid_two_dim
     Plot the deformed solid of a 2D cell, leaving out zero-stiffness pixels
     (voids, a cut domain boundary) and their undefined nodes.
+get_grid_coords_two_dim
+    The node coordinates of a 2D periodic grid (including the periodic boundary
+    nodes): the regular grid, or the moved nodes of an adapted grid.
 get_deformed_grid_coords_two_dim
     Compute the node coordinates of a deformed 2D periodic grid (including the
     periodic boundary nodes) from a macroscopic gradient, a displacement
-    fluctuation and an optional grid-adaptation displacement.
+    fluctuation and the grid (regular or adapted).
 visualize_voxels
     3D voxel plot of a phase field.
 """
@@ -114,6 +117,39 @@ def plot_field_on_grid(
     plt.show()
 
 
+def get_grid_coords_two_dim(discretization, grid_nodes_displacement_inxyz=None, physical_coordinates=False):
+    """
+    The node coordinates of the (undeformed) grid with the periodic copies, ``(2, Nx+1, Ny+1)``: the regular grid
+    plus the grid displacement -- by default that of the discretization's adapted grid (``grid='adapted'``), none
+    on the regular grid. The periodic copies (last row and column) get the displacement of the first row and column.
+
+    Parameters
+    ----------
+    discretization : muFFTTO.domain.Discretization
+    grid_nodes_displacement_inxyz : muGrid.Field, optional
+        Grid displacement ``(2, n, Nx, Ny)`` to use instead of that of the discretization's grid.
+    physical_coordinates : bool, optional
+        Scale the regular coordinates by ``discretization.domain_size`` (default ``False``: normalised to
+        ``[0, 1]``; the grid displacement is physical, so then only a unit cell is consistent).
+
+    Notes
+    -----
+    Serial only (the whole grid on one MPI rank).
+    """
+    x_ixy = to_host(discretization.get_nodal_points_coordinates_with_periodic_nodes())[:, 0]
+    if physical_coordinates:
+        x_ixy *= np.asarray(discretization.domain_size)[:, None, None]
+    if grid_nodes_displacement_inxyz is None and discretization.grid.is_adapted:
+        grid_nodes_displacement_inxyz = discretization.grid.displacement
+    if grid_nodes_displacement_inxyz is not None:
+        d_ixy = to_host(grid_nodes_displacement_inxyz.s)[:, 0]
+        x_ixy[:, :-1, :-1] += d_ixy
+        x_ixy[:, -1, :-1] += d_ixy[:, 0, :]               # periodic copies: d is periodic
+        x_ixy[:, :-1, -1] += d_ixy[:, :, 0]
+        x_ixy[:, -1, -1] += d_ixy[:, 0, 0]
+    return x_ixy
+
+
 def get_deformed_grid_coords_two_dim(discretization,
                                      macro_gradient_ij,
                                      displacement_fluctuation,
@@ -130,7 +166,7 @@ def get_deformed_grid_coords_two_dim(discretization,
 
     The deformed position of node ``p`` is assembled in three steps::
 
-        x_p  = x_ref_p + d_grid(x_ref_p)            # (optional) adapted grid
+        x_p  = x_ref_p + d_grid(x_ref_p)            # adapted grid (get_grid_coords_two_dim)
         x_p += E . x_p                              # macroscopic deformation
         x_p += u_fluct(x_p)                         # periodic fluctuation
 
@@ -148,8 +184,9 @@ def get_deformed_grid_coords_two_dim(discretization,
         Only nodal point ``n = 0`` is used.
     grid_nodes_displacement_inxyz : muGrid.Field, optional
         Displacement of grid nodes from a grid-adaptation step, ``.s`` of shape
-        ``(2, n, Nx, Ny)``. If ``None`` (default), the regular reference grid
-        is used.
+        ``(2, n, Nx, Ny)``. If ``None`` (default), the grid of the
+        discretization: the moved nodes of an adapted grid, else the regular
+        grid.
     physical_coordinates : bool, optional
         If ``True``, the reference coordinates are scaled by
         ``discretization.domain_size`` (physical units, consistent with the
@@ -171,24 +208,16 @@ def get_deformed_grid_coords_two_dim(discretization,
     Units: the reference coordinates are normalised by the cell size (in
     ``[0, 1]``), while the fluctuation and the grid displacement are in
     physical units, so the result is only consistent for a unit cell
-    (``domain_size = [1, 1]``), unless ``physical_coordinates=True``. The periodic copy nodes (last row/column) do
-    not receive the grid displacement.
+    (``domain_size = [1, 1]``), unless ``physical_coordinates=True``.
     """
 
     # plotting works with numpy arrays -> copy (possibly GPU) field data to the host once
     u_fluctuation_inxyz = to_host(displacement_fluctuation.s)
 
-    # Reference coordinates with periodic extension for plotting
-    x_plot_inxyz = to_host(discretization.get_nodal_points_coordinates_with_periodic_nodes())
-    if physical_coordinates:
-        x_plot_inxyz *= np.asarray(discretization.domain_size)[:, None, None, None]
-    # add deformation  # x_p = x̃_p + ũ_Φ(x̃_p)
-    # (only the interior/non-periodic nodes [:-1, :-1] receive the grid
-    # displacement; the periodic copies in the last row/column are not shifted)
-    if grid_nodes_displacement_inxyz is not None:
-        x_plot_inxyz[..., :-1, :-1] += to_host(grid_nodes_displacement_inxyz.s)
-    # keep only the first nodal point per pixel -> shape (2, Nx+1, Ny+1)
-    x_plot_ixyz = x_plot_inxyz[:, 0, ...]
+    # the grid with periodic extension for plotting, moved by the grid displacement: x_p = x~_p + d(x~_p)
+    # (first nodal point per pixel) -> shape (2, Nx+1, Ny+1)
+    x_plot_ixyz = get_grid_coords_two_dim(discretization, grid_nodes_displacement_inxyz=grid_nodes_displacement_inxyz,
+                                          physical_coordinates=physical_coordinates)
     # macroscopic displacement of a deformed grid Ex_p = E * x_p
     macro_disp_of_a_deformed_grid = np.einsum('ij...,j...->i...', macro_gradient_ij, x_plot_ixyz)
     # add macroscopic displacement
@@ -267,9 +296,8 @@ def plot_deformed_solid_two_dim(discretization,
     if clim[0] == clim[1]:
         clim = (clim[0] - 0.5 * abs(clim[0]) - 1e-30, clim[1] + 0.5 * abs(clim[1]) + 1e-30)
 
-    # x = x_ref + s (E.x_ref + u)
-    x_ref_ixy = (to_host(discretization.get_nodal_points_coordinates_with_periodic_nodes())[:, 0]
-                 * np.asarray(discretization.domain_size)[:, None, None])
+    # x = x_ref + s (E.x_ref + u), x_ref the grid (on an adapted grid its moved nodes)
+    x_ref_ixy = get_grid_coords_two_dim(discretization, physical_coordinates=True)
     x_deformed_ixy = get_deformed_grid_coords_two_dim(discretization,
                                                       macro_gradient_ij=macro_gradient_ij,
                                                       displacement_fluctuation=displacement_fluctuation,

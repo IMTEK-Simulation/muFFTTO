@@ -1053,8 +1053,8 @@ The three changes of §8.2 live in `muFFTTO/domain.py` and nowhere else:
 |---|---|
 | `apply_gradient_operator_mugrid` (and the symmetrized one) | $B u \to (B u)\,F^{-1}$ (`grid.apply_F_inv`) |
 | `apply_gradient_transposed_operator_mugrid` | $\sigma \to J\,\sigma\,F^{-T}$ before $B^T W$ (`grid.apply_F_inv_transposed`, $\times J$ with the weights) |
-| `apply_N_transposed_operator_mugrid`, quadrature weights, `integrate_over_cell*` | $W \to W J$ |
-| `get_nodal_points_coordinates`, `get_quad_points_coordinates` | $X \to x = X + d$ |
+| `apply_N_transposed_operator_mugrid`, quadrature weights, `apply_quadrature_weights*`, `integrate_over_cell*` | $W \to W J$ |
+| `get_nodal_points_coordinates`, `get_quad_points_coordinates` | $X \to x = X + d$ (the local pixels of every MPI rank) |
 
 Everything built from them (system matrix, right-hand side, stresses,
 energies, the explicit-stress operators of the Newton solvers, the Jacobi
@@ -1062,7 +1062,9 @@ diagonal) acts on the physical grid without changes of its own; the material
 models never see the grid. `grid.pull_back_tangent(C)` returns
 $\tilde{\mathbb C}$ (of a field or a `ScaledMaterial`) for tools that need the
 tangent itself, `grid.pull_back_compliance(S)` its counterpart for
-compliances (§8.5).
+compliances (§8.5). Operators with a stencil or a quadrature of their own
+(Hessian, Laplacian, hourglass control, sparse assembly, density filter, error
+bounds) get their own pull-back (§8.6).
 
 Conventions:
 
@@ -1195,12 +1197,117 @@ of the scale (`tensor_material`, the default there); the usage stays the same
 * $\lambda_{\max}$ of the Chebyshev smoother comes from the power iteration;
   the guaranteed bound needs the material $s\,\mathbb C_0$ on every level.
 * Under MPI the agglomerated coarse levels on rank 0 receive the tangent field.
-* Not available: the fused operator, single precision and one-point coarse
-  levels with hourglass control.
+* One-point hexahedra with hourglass control: the fine level adds the
+  hourglass control of the physical grid with $s\,\mathbb C_0$ (§8.6), the
+  one-point coarse levels that of the regular grid with their averaged
+  tangent.
+* Not available: the fused operator and single precision.
 
 **After `set_grid_deformation`** recompute what depends on the grid: `update`
 of Jacobi, Green–Jacobi and Dual, `setup()` of the multigrid. The Green
 operator stays.
+
+### 8.6 Further operators on adapted grids
+
+The operators below have a stencil or a quadrature of their own, so the three
+changes of §8.3 do not reach them; each gets its own pull-back. On a new
+adapted grid ($F = I$) each one equals the operator of the regular grid (the
+density filter only for linear triangles, below). The tests check each
+against finite differences or its transpose, and on 2 MPI ranks and the GPU
+where the operator runs there (`test/test_grids.py`,
+`test_density_filter.py`, `test_error_bounds.py`, `test_sparse_assembly.py`).
+
+| operator | on an adapted grid |
+|---|---|
+| Hessian (`apply_hessian_operator_to_{scalar,vector}_field_mugrid` and transposes) | $H_x u = F^{-T}\,[H_X u - \nabla_x u\cdot H_X x]\,F^{-1}$ (below) |
+| Laplacian (`apply_laplacian_operator_mugrid` and transpose) | $\Delta_x u = \operatorname{tr} H_x u$; on the regular grid the Laplacian stencil of the element |
+| hourglass control (`trilinear_hexahedron_1Q_hg`) | hourglass strain $\tilde q = H u - \nabla_x u\cdot H x$, mode stiffness of $\tilde{\mathbb C}$ (below) |
+| `sparse_assembly.SparseAssembly` | $B_a$ of the regular grid, the tangent of the physical gradient pulled back: $K = B^T W\,[J\,\mathrm{tangent}(B F^{-1})\,F^{-T}]$ |
+| nodal (lumped) integrals | node $n$ weighted with its volume change $J_n = (N^T W J\,1)_n / (N^T W\,1)_n$ (`grid.nodal_volume_change()`) |
+| topology optimization | the nodal double well with $J_n$; the sensitivities through the operators above, the hourglass part with the weights $w_q J$ |
+| `density_filter.HelmholtzFilter` | the filter of the physical grid (below) |
+| `error_bounds.TwoSidedBounds2D` | physical gradients and weights; the projection by PCG (below) |
+| `visualization_utils.get_grid_coords_two_dim` | the moved nodes, with the periodic copies |
+
+**Hessian.** Differentiating $\nabla_X u = \nabla_x u\,F$ once more gives
+$H_X u = F^T (H_x u)\,F + \nabla_x u\cdot H_X x$, where $H_X x = H_X d$ are
+the second derivatives of the map (`grid.map_hessian()`, from the Hessian
+stencil of the element). Hence
+
+$$
+H_x u = F^{-T}\,\big[H_X u - \nabla_x u\cdot H_X x\big]\,F^{-1} ,
+$$
+
+and its transpose with the physical weights is
+
+$$
+H_x^T W_x\,\tau = H_X^T W\,\tilde\tau - B^T W\,[\sigma\,F^{-T}] ,
+\qquad \tilde\tau = J\,F^{-1}\tau F^{-T} ,\quad
+\sigma_{iC} = \tilde\tau_{iAD}\,(H_X x)_{CAD} .
+$$
+
+The Laplacian is the trace of $H_x u$, its transpose $H_x^T W_x[\tau I]$.
+The raw stencil `disc.laplacian` acts on the regular grid.
+
+**Hourglass control.** The one-point hexahedron integrates at the voxel
+centre and adds the stiffness $\varepsilon\,H^T\kappa H$ of the four
+hourglass modes (`muFFTTO/hourglass_control.py`). On an adapted grid a voxel
+is a general hexahedron, and a physical linear field $u = G x$ has
+$H u = G\,H x \ne 0$ in every voxel that is not a parallelepiped. The
+correction of Flanagan & Belytschko removes it:
+
+$$
+\tilde q = H u - \nabla_x u\cdot H x ,
+$$
+
+with $\nabla_x u$ at the voxel centre, so that $\tilde q(G x) = 0$: the
+control does not act on a constant physical strain, and right-hand sides and
+homogenized stresses need no hourglass terms. The mode stiffness is that of
+the pulled-back tangent, $\tilde\kappa_{i\alpha} = \sum_{D,E}
+M_\alpha[D,E]\,\tilde{\mathbb C}_{iDiE}$. Both are exact for parallelepiped
+voxels ($H x = 0$).
+
+*Limitation.* The centre-point rule integrates the pulled-back problem exactly
+only on parallelepiped voxels. On a curved grid the one-point element does not
+pass the patch test; the error of $\mathbb C^{\rm eff}$ for a homogeneous
+material vanishes under refinement. The uniform gradient of Flanagan &
+Belytschko (the voxel mean of $\nabla_x N$) would remove the error; it is not
+implemented. Use `trilinear_hexahedron` where this matters.
+
+**Density filter.** On the regular grid the Helmholtz filter
+$(I + r^2 L)\tilde\rho = \rho$ is solved exactly by FFT
+(`muFFTTO/density_filter.py`). On an adapted grid it acts in physical space,
+in finite-element form:
+
+$$
+(M + r^2 K)\,\tilde\rho = M\rho ,\qquad K = B_x^T W_x B_x ,\quad
+M = \mathrm{diag}\big(\lvert\text{pixel}\rvert\,J_n\big) .
+$$
+
+It is solved by CG, preconditioned with the FFT filter of the regular grid
+divided by the pixel volume. Constants and the physical mean
+$\sum_n M_{nn}\rho_n$ are preserved. For linear triangles on the unmoved
+grid it is the FFT filter ($K$ is the five-point stencil times the pixel
+volume); other elements have a Laplacian of their own. The filter
+$(M + r^2 K)^{-1} M$ is not symmetric; `apply_transpose` applies $M (M + r^2 K)^{-1}$ for the chain rule.
+`length_scale_constraints` stays in pixel units, and
+`measure_of_non_discreteness` takes optional `weights`.
+
+**Two-sided bounds.** Linear triangles are mapped affinely, so on an adapted
+grid the integrals of both bounds stay exact and the bounds stay guaranteed,
+with physical gradients and weights. The projection onto divergence-free
+fluxes is a Laplace problem of the physical grid. The Green operator no
+longer solves it in one application; it preconditions a PCG instead, warm
+started from the previous projection (`projection_tol`). The total-error
+stopping rule also uses the PT estimate of the algebraic error, which is not
+guaranteed (`docs/known_issues.md`).
+
+**Stays on the regular grid.** The raw stencils `disc.gradient_op`,
+`disc.laplacian` and `disc.hessian_op` (the `apply_*` methods are
+grid-aware), and the Green operator (§8.5). The analytical double-well
+functions of the topology optimization integrate on the triangles of the
+regular grid and raise `NotImplementedError` on adapted grids; the nodal
+versions work.
 
 ---
 

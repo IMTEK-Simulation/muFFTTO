@@ -110,9 +110,6 @@ class AdaptedGrid:
             raise NotImplementedError("grid='adapted' needs a 2D or 3D discretization")
         if disc.nb_nodes_per_pixel not in (1, 4) or (disc.nb_nodes_per_pixel == 4 and dim != 2):
             raise NotImplementedError(f"grid='adapted': element {disc.element_type!r} is not supported")
-        if disc.hourglass_control is not None:
-            raise NotImplementedError("grid='adapted': hourglass control (trilinear_hexahedron_1Q_hg) is not "
-                                      "implemented")
         self.discretization = disc
         self._work_fields = {}
         self._pixel_index = np.asarray(tensor_operations.to_host(disc.fft.icoords))   # [dim, x, y(, z)], global
@@ -129,6 +126,9 @@ class AdaptedGrid:
         self.J.s[...] = 1.0
         self.min_J = self.max_J = 1.0
         self.phase = None
+        self._map_hessian = None              # H_X x at the quadrature points, computed at its first use
+        self._map_hourglass_strain = None     # H x of the one-point hexahedron, computed at its first use
+        self._nodal_volume_change = None      # J at the nodes, computed at its first use
 
     def regular_vertex_coordinates(self):
         """The vertices of the regular grid, ``X [dim, Nx, Ny(, Nz)]``: vertex ``(i, j(, k))``, the lower-left corner
@@ -204,6 +204,9 @@ class AdaptedGrid:
         self.J.s[...] = J
         self.min_J, self.max_J = min_J, max_J
         self.phase = None if phase is None else xp.asarray(phase[tuple(self._pixel_index)])
+        self._map_hessian = None
+        self._map_hourglass_strain = None
+        self._nodal_volume_change = None
 
     # ------------------------------------------------------------------
     # the three changes of the operators (see the module docstring)
@@ -283,6 +286,94 @@ class AdaptedGrid:
         else:                                          # conductivity: [i, j, q, x, y(, z)]
             out.s[...] = xp.einsum('ijq...,iIq...,jJq...,q...->IJq...', S, F, F, J_inv)
         return out
+
+    # ------------------------------------------------------------------
+    # second derivatives (the Hessian operators of the discretization)
+    # ------------------------------------------------------------------
+    def map_hessian(self):
+        """The second derivatives of the map, ``H_X x = H_X d`` (``d^2 x_C / dX_A dX_D``), at the quadrature points:
+        an array ``[dim (C), dim (A), dim (D), q, x, y(, z)]`` from the element's Hessian operator. Computed at its
+        first use after every :meth:`set_grid_deformation` (``dim^3`` values per quadrature point)."""
+        disc = self.discretization
+        dim = disc.domain_dimension
+        flat = disc.field_collection.real_field('grid_map_hessian', (dim, dim * dim), sub_pt='quad_points')
+        if self._map_hessian is None:
+            disc.fft.communicate_ghosts(self.displacement)
+            disc.hessian_op.apply(nodal_field=self.displacement, quadrature_point_field=flat)
+            self._map_hessian = flat
+        return flat.s.reshape((dim, dim, dim) + flat.s.shape[2:])         # a view: (A, D) split from A * dim + D
+
+    def apply_hessian_pull(self, hessian_field, gradient_field):
+        """In place: the Hessian with respect to ``x`` from that with respect to ``X`` (chain rule twice),
+
+            ``H_x u = F^-T [H_X u - grad_x u . H_X x] F^-1``,
+            ``(H_x u)_ijk = F^-1_Aj F^-1_Dk ((H_X u)_iAD - (grad_x u)_iC (H_X x)_CAD)``.
+
+        ``hessian_field``: muGrid field ``[i, dim, dim, q, x, y(, z)]`` holding ``H_X u``; ``gradient_field``:
+        ``[i, dim, q, x, y(, z)]`` holding the physical gradient ``grad_x u``."""
+        H, G, F_inv = hessian_field.s, gradient_field.s, self.F_inv.s
+        H_map = self.map_hessian()
+        xp = tensor_operations.get_array_module(H)
+        for q in quad_point_blocks(H.shape[3], self.discretization.low_memory):
+            corrected = H[:, :, :, q] - xp.einsum('iCq...,CADq...->iADq...', G[:, :, q], H_map[:, :, :, q])
+            H[:, :, :, q] = xp.einsum('iADq...,Ajq...,Dkq...->ijkq...', corrected, F_inv[:, :, q], F_inv[:, :, q])
+
+    def hessian_fluxes(self, hessian_flux_field, apply_weights=True):
+        """The transpose of :meth:`apply_hessian_pull` for a flux ``tau [i, dim, dim, q, ...]`` (symmetric in its
+        last two indices): with
+
+            ``tau~_iAD = J F^-1_Aj F^-1_Dk tau_ijk``   (without ``J`` if not ``apply_weights``)
+            ``sigma_iC = tau~_iAD (H_X x)_CAD``
+
+        ``sum w J H_x(v) : tau = sum w [H_X(v) : tau~ - grad_x(v) : sigma]``, i.e.
+        ``H_x^T W_x tau = H_X^T W tau~ - B^T W [sigma . F^-T]``. Returns the work fields ``tau~`` and ``sigma`` of
+        this grid; the input is not changed."""
+        disc = self.discretization
+        tau, F_inv = hessian_flux_field.s, self.F_inv.s
+        rows, dim = tau.shape[0], disc.domain_dimension
+        H_map = self.map_hessian()
+        tau_tilde = disc.field_collection.real_field(f'grid_hessian_flux_{rows}', (rows, dim, dim),
+                                                     sub_pt='quad_points')
+        sigma = disc.field_collection.real_field(f'grid_hessian_flux_gradient_{rows}', (rows, dim),
+                                                 sub_pt='quad_points')
+        xp = tensor_operations.get_array_module(tau)
+        for q in quad_point_blocks(tau.shape[3], disc.low_memory):
+            tau_tilde.s[:, :, :, q] = xp.einsum('ijkq...,Ajq...,Dkq...->iADq...', tau[:, :, :, q], F_inv[:, :, q],
+                                                F_inv[:, :, q])
+            if apply_weights:
+                tau_tilde.s[:, :, :, q] *= self.J.s[q]
+            sigma.s[:, :, q] = xp.einsum('iADq...,CADq...->iCq...', tau_tilde.s[:, :, :, q], H_map[:, :, :, q])
+        return tau_tilde, sigma
+
+    def nodal_volume_change(self):
+        """The volume change at the nodes, ``J_n = (N^T W J 1)_n / (N^T W 1)_n`` (``[n, x, y(, z)]``): the ratio
+        of the lumped physical and the lumped regular volume of every node, for nodal (lumped) quadratures such as
+        the double-well term of :mod:`muFFTTO.topology_optimization`. Computed at its first use after every
+        :meth:`set_grid_deformation`."""
+        if self._nodal_volume_change is None:
+            disc = self.discretization
+            ones = disc.get_quad_field_scalar(name='grid_ones')
+            ones.s[...] = 1.0
+            physical = disc.get_scalar_field(name='grid_nodal_volume')
+            regular = disc.get_scalar_field(name='grid_nodal_volume_regular')
+            disc.apply_N_transposed_operator_mugrid(ones, physical, apply_weights=True)        # N^T W J 1
+            with disc.regular_grid():
+                disc.apply_N_transposed_operator_mugrid(ones, regular, apply_weights=True)     # N^T W 1
+            self._nodal_volume_change = physical.s[0] / regular.s[0]
+        return self._nodal_volume_change
+
+    def map_hourglass_strain(self):
+        """The hourglass strain of the map, ``H x = H d`` (``[dim, 4 modes, q = 1, x, y, z]``), for the hourglass
+        control of the one-point hexahedron (:mod:`muFFTTO.hourglass_control`): zero in every voxel that is a
+        parallelepiped. Computed at its first use after every :meth:`set_grid_deformation`."""
+        disc = self.discretization
+        field = disc.field_collection.real_field('grid_map_hourglass_strain', (disc.domain_dimension, 4),
+                                                 sub_pt='quad_points')
+        if self._map_hourglass_strain is None:
+            disc.fft.communicate_ghosts(self.displacement)
+            disc.hourglass_control.operator.apply(nodal_field=self.displacement, quadrature_point_field=field)
+            self._map_hourglass_strain = field
+        return field.s
 
     # ------------------------------------------------------------------
     # helpers

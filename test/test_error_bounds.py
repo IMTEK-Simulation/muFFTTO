@@ -38,12 +38,14 @@ def paper_code():
 class SquareInclusion:
     """The paper's problem P1 on an n x n grid, with the operators of a PCG solve."""
 
-    def __init__(self, n, rho):
+    def __init__(self, n, rho, grid='regular', phi=None):
         cell = domain.PeriodicUnitCell(domain_size=[1, 1], problem_type='conductivity')
         self.discretization = domain.Discretization(cell=cell, nb_of_pixels_global=(n, n),
                                                     discretization_type='finite_element',
-                                                    element_type='linear_triangles')
+                                                    element_type='linear_triangles', grid=grid)
         d = self.discretization
+        if phi is not None:                     # an adapted grid with the vertices at x = phi(X), the same pixels
+            d.grid.set_grid_deformation(phi(d.grid.regular_vertex_coordinates()))
         self.material = d.get_material_data_size_field_mugrid(name='material_data')
         phase = microstructure_library.get_geometry(nb_voxels=d.nb_of_pixels,
                                                     microstructure_name='square_inclusion',
@@ -221,3 +223,60 @@ def test_stop_matches_paper_rule(problem):
     problem.solve(name='paper_rule', stopping_rule=ours, callback=drive_paper_rule,
                   maxiter=500)
     assert paper_rule.stop == ours.history['iteration'][-1]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# adapted grids
+# ---------------------------------------------------------------------------------------------------------------
+def sine_map(X, strength=0.04):
+    """A smooth periodic map of the unit square, x = X + d(X)"""
+    return X + strength * np.stack([np.sin(2 * np.pi * (X[0] + 2 * X[1])), np.sin(2 * np.pi * (2 * X[0] - X[1]))])
+
+
+def bounds_at_iterates(problem, maxiter=60):
+    bounds = TwoSidedBounds2D(problem.discretization, problem.material, problem.E_field, E)
+    snapshots, _ = problem.iterates(maxiter=maxiter)
+    u = problem.field('bounds_iterate')
+    values = []
+    for k in spread(snapshots):
+        u.s[...] = snapshots[k]
+        values.append(bounds(u))
+    return bounds, np.array(values)
+
+
+def test_two_sided_bounds_on_unmoved_adapted_grid_are_those_of_the_regular_grid():
+    regular = bounds_at_iterates(SquareInclusion(16, 3))[1]
+    adapted = bounds_at_iterates(SquareInclusion(16, 3, grid='adapted'))[1]
+    np.testing.assert_allclose(adapted, regular, rtol=1e-12)
+
+
+@pytest.mark.parametrize('rho', [3, -3], ids=['stiff inclusion', 'soft inclusion'])
+def test_two_sided_bounds_on_mapped_grid(rho):
+    """The bounds bracket the discrete coefficient A_h of the mapped grid at every iterate (the triangles are mapped
+    affinely, so they are guaranteed); the warm-started projection gives the lower bound of an exact projection."""
+    problem = SquareInclusion(32, rho, grid='adapted', phi=sine_map)
+    assert problem.discretization.grid.min_J < 0.75 and problem.discretization.grid.max_J > 1.25
+    bounds, values = bounds_at_iterates(problem)
+    reference, _ = problem.solve(name='reference', maxiter=5000, stopping_rule=residual_rule(1e-28))
+    A_h, _ = bounds(reference)
+    for upper, lower in values:
+        assert max(lower, bounds.reuss) <= A_h <= upper * (1 + 1e-14)
+    last_iterate = problem.discretization.get_unknown_size_field(name='bounds_iterate')     # holds the last one
+    exact = TwoSidedBounds2D(problem.discretization, problem.material, problem.E_field, E, projection_tol=1e-13)
+    assert exact(last_iterate)[1] == pytest.approx(values[-1][1], rel=1e-6)          # projection_tol 1e-6
+    assert 0 < bounds.projection_iterations < 30
+
+
+def test_total_error_stop_on_mapped_grid():
+    """The rule stops and its interval is certified. (Whether the algebraic error is below theta times the width
+    depends on the PT estimate, which is not guaranteed: here the Green preconditioner of the regular grid gives
+    plateaus on which it underestimates.)"""
+    problem = SquareInclusion(32, 3, grid='adapted', phi=sine_map)
+    bounds = TwoSidedBounds2D(problem.discretization, problem.material, problem.E_field, E)
+    rule = TotalErrorStoppingRule(bounds, theta=0.1)
+    _, (_, info) = problem.solve(name='total_error_stop', stopping_rule=rule, maxiter=500)
+    assert info['converged'] and rule.history['iteration'][-1] < 500
+    upper, lower = rule.history['upper'][-1], rule.best_lower
+    reference, _ = problem.solve(name='reference', maxiter=5000, stopping_rule=residual_rule(1e-28))
+    A_h, _ = bounds(reference)
+    assert lower <= A_h <= upper

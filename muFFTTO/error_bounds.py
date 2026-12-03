@@ -58,6 +58,13 @@ class TwoSidedBounds2D:
     Requirements: linear triangles and material data constant per element. Then all integrals are exact and both
     bounds are guaranteed, whatever the accuracy of u_k and of the projection.
 
+    On an adapted grid (:mod:`muFFTTO.grids`) the triangles are mapped affinely, so the same holds with the
+    physical gradients and weights. The Laplace problem of the projection is then solved by PCG with the Green
+    operator of the regular grid as preconditioner, warm started from the previous projection, with at least one
+    step and to the relative residual ``projection_tol`` (the bounds are guaranteed for any accuracy; it only makes
+    them tight). On the unmoved grid this is the projection of the regular grid. Create the bounds after moving the
+    grid.
+
     Parameters
     ----------
     discretization : muFFTTO.domain.Discretization
@@ -68,13 +75,14 @@ class TwoSidedBounds2D:
         The macroscopic gradient E at the quadrature points (a gradient-size field).
     macro_gradient : array_like, shape (2,)
         The macroscopic gradient E.
+    projection_tol : float, optional
+        Adapted grids: relative residual of the projection (default 1e-6). ``projection_iterations``: PCG
+        iterations of the last projection.
     """
 
-    def __init__(self, discretization, material_data, macro_gradient_field, macro_gradient):
+    def __init__(self, discretization, material_data, macro_gradient_field, macro_gradient, projection_tol=1e-6):
         if discretization.domain_dimension != 2:
             raise ValueError('TwoSidedBounds2D supports only 2D problems')
-        if discretization.grid.is_adapted:
-            raise NotImplementedError('TwoSidedBounds2D: not implemented on adapted grids')
         self.discretization = discretization
         self.comm = discretization.communicator
         self.E = np.asarray(macro_gradient, dtype=float)
@@ -82,6 +90,8 @@ class TwoSidedBounds2D:
         self.A = material_data.s                                                     # (2, 2, q, x, y)
         self.A_inv = np.moveaxis(np.linalg.inv(np.moveaxis(self.A, (0, 1), (-2, -1))), (-2, -1), (0, 1))
         self.weights = discretization.quadrature_weights
+        if discretization.grid.is_adapted:                                          # the physical weights w_q J
+            self.weights = np.asarray(self.weights)[:, np.newaxis, np.newaxis] * np.asarray(discretization.grid.J.s)
         # a private copy: get_preconditioner_Green_mugrid returns one shared field for every call, so a later
         # preconditioner would overwrite this one
         self.green_identity = _ArrayField(np.array(discretization.get_preconditioner_Green_mugrid(
@@ -91,11 +101,14 @@ class TwoSidedBounds2D:
         self.stream_gradient = discretization.get_gradient_size_field(name='two_sided_bounds_stream_gradient')
         self.rhs = discretization.get_unknown_size_field(name='two_sided_bounds_rhs')
         self.stream_function = discretization.get_unknown_size_field(name='two_sided_bounds_stream_function')
+        self.stream_function.s[...] = 0.0
+        self.projection_tol = float(projection_tol)
+        self.projection_iterations = 0
         self.reuss = float(self.E @ np.linalg.inv(self._mean(self.A_inv)) @ self.E)
 
     def _mean(self, field):
         """Cell average <field> of a quadrature-point field (..., q, x, y), |Y| = 1, summed over MPI ranks."""
-        local = np.einsum('...qxy,q->...', field, self.weights)
+        local = np.einsum('...qxy,q->...' if np.ndim(self.weights) == 1 else '...qxy,qxy->...', field, self.weights)
         if np.ndim(local) == 0:
             return self.comm.sum(float(local))
         return np.vectorize(self.comm.sum)(local)
@@ -114,10 +127,7 @@ class TwoSidedBounds2D:
         self.rotated_flux.s[0] = np.stack([-flux[1], flux[0]])                       # R^T q
         d.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=self.rotated_flux,
                                                     div_u_fnxyz=self.rhs, apply_weights=True)
-        d.fft.communicate_ghosts(self.rhs)
-        d.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=self.green_identity,
-                                      input_nodal_field_fnxyz=self.rhs,
-                                      output_nodal_field_fnxyz=self.stream_function)
+        self._solve_projection()
         d.apply_gradient_operator_mugrid(u_inxyz=self.stream_function, grad_u_ijqxyz=self.stream_gradient)
         s = np.stack([self.stream_gradient.s[0, 1], -self.stream_gradient.s[0, 0]])   # R grad psi, <s> = 0
         # w = c + t s maximizes 2 c.E - [c; t]^T Q [c; t]  for  Q [c; t] = [E; 0]
@@ -128,6 +138,44 @@ class TwoSidedBounds2D:
         Q[2, 2] = self._mean(np.einsum('iqxy,iqxy->qxy', s, A_inv_s))
         c_t = np.linalg.solve(Q, np.r_[self.E, 0.0])
         return float(2.0 * c_t[:2] @ self.E - c_t @ Q @ c_t)
+
+    def _solve_projection(self):
+        """stream_function = K_I^-1 rhs: one application of the Green operator with identity reference, which is
+        K_I^-1 on the regular grid; on an adapted grid PCG with it as preconditioner, warm started."""
+        d = self.discretization
+
+        def green(x, Gx):
+            d.fft.communicate_ghosts(x)
+            d.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=self.green_identity,
+                                          input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=Gx)
+
+        if not d.grid.is_adapted:
+            green(self.rhs, self.stream_function)
+            return
+        psi, b = self.stream_function, self.rhs
+        r, z, p, Kp = (d.get_unknown_size_field(name=f'two_sided_bounds_cg_{name}')
+                       for name in ('residual', 'z', 'direction', 'image'))
+
+        def dot(x, y):
+            return float(self.comm.sum(np.float64(np.vdot(x.s, y.s))))
+
+        d.apply_system_matrix_mugrid(np.eye(2), psi, Kp)                     # K_I of the physical grid
+        r.s[...] = b.s - Kp.s
+        green(r, z)
+        p.s[...] = z.s
+        rz = dot(r, z)
+        target = self.projection_tol * np.sqrt(dot(b, b))
+        self.projection_iterations = 0
+        while rz > 0.0 and (self.projection_iterations == 0 or np.sqrt(dot(r, r)) > target) \
+                and self.projection_iterations < 1000:
+            d.apply_system_matrix_mugrid(np.eye(2), p, Kp)
+            alpha = rz / dot(p, Kp)
+            psi.s[...] += alpha * p.s
+            r.s[...] -= alpha * Kp.s
+            green(r, z)
+            rz, rz_old = dot(r, z), rz
+            p.s[...] = z.s + (rz / rz_old) * p.s
+            self.projection_iterations += 1
 
     def __call__(self, u):
         """(U_k, L_k) for the nodal field u (a muGrid field)."""

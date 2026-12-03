@@ -20,6 +20,11 @@ The element matrices are added into a sparsity pattern built once from the eleme
 ``tangent(dF)`` maps a gradient-shaped array ``[*gradient_shape, q, x, y(, z)]`` to the linearised stress of the
 same shape, e.g. ``lambda dF: material.dP(dF)`` or ``lambda dF: np.einsum('ijkl...,kl...->ij...', C, dF)``.
 
+Adapted grids (:mod:`muFFTTO.grids`): ``B_a`` is still that of the regular grid; ``tangent`` receives the physical
+gradient ``B_a . F^-1`` and its result enters as the flux of the regular grid, ``J tangent F^-T``, so that
+``K = B^T W [J tangent(B . F^-1) . F^-T]`` is again the matrix-free operator. A pixel mean inside ``tangent`` must
+then use the physical weights ``w_q J`` (otherwise ``K`` is not symmetric).
+
 Serial only (one MPI process).
 """
 import itertools
@@ -36,8 +41,6 @@ class SparseAssembly:
     def __init__(self, discretization):
         if discretization.communicator.size > 1:
             raise NotImplementedError('SparseAssembly: serial only (one MPI process)')
-        if discretization.grid.is_adapted:
-            raise NotImplementedError('SparseAssembly: not implemented on adapted grids yet')
         self.discretization = discretization
         dim = discretization.domain_dimension
         tag = f'_sparse_assembly_{next(self._count)}'
@@ -50,7 +53,8 @@ class SparseAssembly:
         unknown_index = np.arange(self.nb_unknowns).reshape(u_shape)
 
         # nodes of a pixel: node type n of the pixel shifted by o in {0, 1}^dim, if it lies in the pixel
-        coordinates = np.asarray(discretization.get_nodal_points_coordinates().s)          # [dim, node, x, y(, z)]
+        with discretization.regular_grid():                     # (on an adapted grid the nodes have moved)
+            coordinates = np.asarray(discretization.get_nodal_points_coordinates().s)      # [dim, node, x, y(, z)]
         first_pixel = coordinates[(slice(None), slice(None)) + (0,) * dim]                  # [dim, node]
         node_position = np.round((first_pixel - first_pixel[:, :1])
                                  / np.asarray(discretization.pixel_size)[:, None], 6)       # in pixel units
@@ -60,12 +64,14 @@ class SparseAssembly:
                                  if np.all(node_position[:, node] + offset <= 1.0)
                                  for c in range(u_shape[0])]
 
-        # B_a: gradient at the quadrature points of pixel 0 of the unit displacement of element unknown a
+        # B_a: gradient at the quadrature points of pixel 0 of the unit displacement of element unknown a (the
+        # regular grid: the same in every pixel)
         B, unknown_of_pixel = [], []
         for c, node, offset in self.element_unknowns:
             unit = np.zeros(u_shape)
             unit[(c, node) + offset] = 1.0
-            B.append(self.gradient(unit)[(Ellipsis,) + (0,) * dim])
+            with discretization.regular_grid():
+                B.append(self.gradient(unit)[(Ellipsis,) + (0,) * dim])
             # global number of this element unknown for every pixel (the node sits in pixel p + offset)
             unknown_of_pixel.append(np.roll(unknown_index[c, node], [-o for o in offset], axis=tuple(range(dim))))
         self.B = np.array(B)                                     # [a, *gradient_shape, q]
@@ -81,7 +87,8 @@ class SparseAssembly:
         self.nb_pixels = nb_pixels
 
     def gradient(self, u):
-        """Gradient at the quadrature points of the unknown array u (as ``field.s``), as an array."""
+        """Gradient at the quadrature points of the unknown array u (as ``field.s``), as an array (the physical
+        gradient on an adapted grid, as the matrix-free operator)."""
         self.unknown_field.s[...] = u.reshape(self.unknown_field.s.shape)
         self.discretization.fft.communicate_ghosts(self.unknown_field)
         self.discretization.apply_gradient_operator_mugrid(u_inxyz=self.unknown_field,
@@ -94,10 +101,17 @@ class SparseAssembly:
         gradient_axes = 'ijkl'[:self.B.ndim - 2]
         contraction = f'b{gradient_axes}q,{gradient_axes}q...,q->b...'
         K_e = np.empty((nb_a, nb_a) + tuple(self.nb_pixels))
+        grid = self.discretization.grid
         for a in range(nb_a):
             dF = np.ascontiguousarray(np.broadcast_to(self.B[a].reshape(self.B[a].shape + (1,) * len(self.nb_pixels)),
                                                       self.gradient_field.s.shape))
-            K_e[:, a] = np.einsum(contraction, self.B, np.asarray(tangent(dF)), self.weights)
+            if grid.is_adapted:        # the tangent of the physical gradient B_a . F^-1, pulled back: J dP . F^-T
+                F_inv = np.asarray(grid.F_inv.s)
+                dP = np.asarray(tangent(np.einsum('iJq...,Jjq...->ijq...', dF, F_inv)))
+                dP = np.asarray(grid.J.s) * np.einsum('ijq...,Jjq...->iJq...', dP, F_inv)
+            else:
+                dP = np.asarray(tangent(dF))
+            K_e[:, a] = np.einsum(contraction, self.B, dP, self.weights)
         K = self.pattern.copy()
         K.data = np.bincount(self.position, weights=K_e.ravel(), minlength=self.pattern.nnz)
         return K

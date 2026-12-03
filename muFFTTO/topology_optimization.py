@@ -144,8 +144,8 @@ def objective_function_small_strain(discretization,
     Notes
     -----
     ``f_sigma`` is always printed on rank 0, independent of ``disp``.
-    Only valid for ``linear_triangles``/``linear_triangles_tilled`` elements,
-    because of the analytical double-well integration.
+    Only valid for ``linear_triangles``/``linear_triangles_tilled`` elements
+    on the regular grid, because of the analytical double-well integration.
     """
     # evaluate objective functions
     # f = (flux_h -flux_target)^2 + w*eta* int (  (grad(rho))^2 )dx  +    int ( rho^2(1-rho)^2 ) / eta   dx
@@ -445,6 +445,8 @@ def compute_double_well_potential_analytical(discretization, phase_field_1nxyz):
     ------
     ValueError
         If the element type is not a linear-triangle type.
+    NotImplementedError
+        On an adapted grid (use :func:`compute_double_well_potential_nodal`).
 
     Notes
     -----
@@ -462,6 +464,9 @@ def compute_double_well_potential_analytical(discretization, phase_field_1nxyz):
         raise ValueError(
             'Analytical evaluation works only for linear triangles. You provided {} '.format(
                 discretization.element_type))
+    if discretization.grid.is_adapted:
+        raise NotImplementedError('compute_double_well_potential_analytical integrates on the triangles of the regular '
+                                  'grid; on an adapted grid use compute_double_well_potential_nodal')
 
     Jacobian_matrix = np.diag(discretization.pixel_size)
     Jacobian_det = np.linalg.det(
@@ -593,7 +598,9 @@ def compute_double_well_potential_nodal(discretization,
 
     ``f_dw = |Omega| / N * sum_nodes rho_n^2 (1 - rho_n)^2 / eta``.
 
-    Works in 2D and 3D and for any element type.
+    Works in 2D and 3D and for any element type. On an adapted grid every
+    node is weighted with its volume change ``J_n``
+    (:meth:`muFFTTO.grids.AdaptedGrid.nodal_volume_change`).
 
     Parameters
     ----------
@@ -613,6 +620,8 @@ def compute_double_well_potential_nodal(discretization,
     # phase field potential = int ( rho^2(1-rho)^2 ) / eta   dx
     # double - well potential
     integrant = (phase_field_1nxyz.s ** 2) * (1 - phase_field_1nxyz.s) ** 2
+    if discretization.grid.is_adapted:              # the physical volume of every node
+        integrant = integrant * discretization.grid.nodal_volume_change()
     integral = _global_sum(discretization, integrant)
     integral = (integral / get_nb_of_entries_global(discretization, integrant)) * discretization.cell.domain_volume
     return integral / eta
@@ -629,8 +638,9 @@ def partial_der_of_double_well_potential_wrt_density_nodal(discretization,
     each nodal value ``rho_a``:
 
     ``d f_dw / d rho_a = |Omega| / N * 2 rho_a (2 rho_a^2 - 3 rho_a + 1) / eta``
-    ``= |Omega| / N * (2 rho_a - 6 rho_a^2 + 4 rho_a^3) / eta``.
+    ``= |Omega| / N * (2 rho_a - 6 rho_a^2 + 4 rho_a^3) / eta``
 
+    (on an adapted grid times the volume change ``J_a`` of the node).
     Purely local (no neighbour coupling, no MPI communication).
 
     Parameters
@@ -656,6 +666,8 @@ def partial_der_of_double_well_potential_wrt_density_nodal(discretization,
 
     integrant_1nxyz = (
             2 * phase_field_1nxyz.s * (2 * phase_field_1nxyz.s * phase_field_1nxyz.s - 3 * phase_field_1nxyz.s + 1))
+    if discretization.grid.is_adapted:              # the physical volume of every node
+        integrant_1nxyz = integrant_1nxyz * discretization.grid.nodal_volume_change()
     # integral=discretization.mpi_reduction.sum(integrant_1nxyz)
 
     integral_fnxyz = (integrant_1nxyz / get_nb_of_entries_global(discretization,
@@ -704,6 +716,9 @@ def partial_der_of_double_well_potential_wrt_density_analytical(discretization,
     ------
     ValueError
         If the element type is not a linear-triangle type.
+    NotImplementedError
+        On an adapted grid (use
+        :func:`partial_der_of_double_well_potential_wrt_density_nodal`).
     """
     # Derivative of the double-well potential with respect to phase-field
     # phase field potential = int ( rho^2(1-rho)^2 )/eta   dx
@@ -714,6 +729,10 @@ def partial_der_of_double_well_potential_wrt_density_analytical(discretization,
         raise ValueError(
             'Analytical  evaluation works only for linear triangles. You provided {} '.format(
                 discretization.element_type))
+    if discretization.grid.is_adapted:
+        raise NotImplementedError('partial_der_of_double_well_potential_wrt_density_analytical integrates on the '
+                                  'triangles of the regular grid; on an adapted grid use '
+                                  'partial_der_of_double_well_potential_wrt_density_nodal')
     Jacobian_matrix = np.diag(discretization.pixel_size)
     Jacobian_det = np.linalg.det(
         Jacobian_matrix)  # this is product of diagonal term of Jacoby transformation matrix
@@ -1233,7 +1252,10 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field_FE(discretization,
             dmaterial_data_field_drho_ijklqxyz, displacement_field_fnxyz, adjoint_field_inxyz)
         xp = domain.tensor_operations.get_array_module(hourglass_qxyz)
         w_q = np.asarray(domain.tensor_operations.to_host(discretization.quadrature_weights)).reshape(-1, *([1] * dim))
-        double_contraction_stress_qxyz.s[0, 0] += hourglass_qxyz / xp.asarray(w_q)
+        weights = xp.asarray(w_q)
+        if discretization.grid.is_adapted:          # N^T W below applies the physical weights w_q J
+            weights = weights * discretization.grid.J.s
+        double_contraction_stress_qxyz.s[0, 0] += hourglass_qxyz / weights
 
     output_field_inxyz.s.fill(0)
     discretization.fft.communicate_ghosts(double_contraction_stress_qxyz)
