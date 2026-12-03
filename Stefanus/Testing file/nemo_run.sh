@@ -5,13 +5,12 @@
 #   MPI CG:      sbatch -p cpu --ntasks=8 nemo_run.sh --solver cg -n 128 -inc 40
 #   other file:  SCRIPT=TR_SRI_debug_gpu.py sbatch -p h200 --gres=gpu:1 -t 00:10:00 nemo_run.sh --solver cg --device gpu -n 32 -inc 2
 # The venv of the partition must exist (nemo_build_env.sh on that partition).
-#SBATCH --job-name=tr_sri
+#SBATCH --job-name=tmc
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=32G
 #SBATCH --time=12:00:00
-#SBATCH --output=tr_sri_%j.out
 set -eo pipefail
 
 P=${SLURM_JOB_PARTITION:?run this as a Slurm job: sbatch -p <partition> nemo_run.sh ...}

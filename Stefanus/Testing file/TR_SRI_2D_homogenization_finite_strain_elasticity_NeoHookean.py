@@ -18,13 +18,13 @@ from muFFTTO import visualization_utils
 from muFFTTO import direct_solvers, solvers_nonlinear, sparse_assembly
 
 # Numerical settings ============================
-NX = 32                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
-N_inc = 10                  # number of load steps (nominal; a failed trust-region solve halves the step)
+NX = 256                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
+N_inc = 40                  # number of load steps (nominal; a failed trust-region solve halves the step)
 NEWTON_TOL = 5e-7           # only for the small-strain probe of NU_LAT / E_eff below (|r| / |r0| of its Newton solve)
 E_LOAD = 1                  # scales the total macro load below (finite strain: response is NOT linear in E_LOAD)
-plot_load_cases = False     # plot the deformed cell after every load step
+plot_load_cases = True     # plot the deformed cell after every load step
 plot_fig4 = True           # plot nominal stress vs nominal strain at the end (comparison with paper Fig. 4)
-MATERIAL = 'simplified'     # 'paper' = Li & Rudykh (2019): contrast 1000, Lambda/mu 1000
+MATERIAL = 'paper'     # 'paper' = Li & Rudykh (2019): contrast 1000, Lambda/mu 1000
                             # 'simplified' = contrast 10, Lambda/mu 100 (Martin's report: -3.5 % before buckling,
                             #               <= 1 % after, at 128 px; much cheaper CG). NOT the paper's material!
 INTEGRATION = 'full'        # 'sri'  = selective reduced integration (Martin --sri): mu part at the 4 Gauss points,
@@ -80,7 +80,7 @@ DEVICE        = 'cpu'       # 'cpu' = numpy (as before) | 'gpu' = CuPy, needs mu
                             #   --device gpu
 # Load case: Li & Rudykh (2019) Fig. 4 = uniaxial COMPRESSION, lateral side free =============
 LOAD_MODE = 'fig4'                              # 'fig4' = uniaxial compression below, 'manual' = your own load_pattern
-LOAD_DIRECTION = 'Y'                            # 'X' = Fig. 4(a), 'Y' = Fig. 4(b)
+LOAD_DIRECTION = 'X'                            # 'X' = Fig. 4(a), 'Y' = Fig. 4(b)
 EPS_MAX = {'X': 0.35, 'Y': 0.030}              # final nominal strain = critical strains eps_cr (paper Sec. 3; Martin's
                                                 # docstring) = Martin's --eps_max (also sets gtol via d_eps)
 Y_MAX_MPA = {'X': 0.015, 'Y': 0.020}            # y-axis top of the Fig. 4 plot [MPa] (same in the small-strain script)
@@ -103,7 +103,10 @@ RUN_TAG      = ''                               # extra text appended to the out
 # ====================================================================================================================================================
 problem_type        = 'elasticity'
 discretization_type = 'finite_element'
-element_type        = 'biquadratic_rectangle' #bilinear_rectangle
+element_type        = 'biquadratic_rectangle'  # 'biquadratic_rectangle' = Q2 (9 nodes, 3x3 Gauss) | 'bilinear_rectangle' = Q1
+                    # (4 nodes, 2x2 Gauss; use with INTEGRATION = 'sri', Q1 locks for Lambda/mu = 1000) |
+                    # 'biquadratic_rectangle_lobatto' = Q2 with 3x3 Gauss-Lobatto (Frederiksen; muFFTTO >= 15936cf).
+                    # Command line: --element
 formulation         = 'finite_strain'
 preconditioner_type = 'Green'
 # ============================================================================
@@ -142,6 +145,9 @@ SETTINGS = [   # (option, variable at the top, type or list of choices, help); b
     ('--material',          'MATERIAL',          ['paper', 'simplified'],   'material set'),
     ('--integration',       'INTEGRATION',       ['full', 'sri'],           'full or selective reduced integration'),
     ('--sri_tangent',       'SRI_TANGENT',       ['exact', 'spd'],          'tangent of the volumetric part'),
+    ('--element',           'element_type',      ['biquadratic_rectangle', 'bilinear_rectangle',
+                                                  'biquadratic_rectangle_lobatto'],
+                                                                            'finite element: Q2 (Gauss), Q1, Q2 (Gauss-Lobatto)'),
     ('--void',              'VOID',              ['hole', 'soft', 'tmc'],   "void model ('tmc': third-medium contact)"),
     ('--tm_mu',             'TM_MU',             float,                     "'tmc': third-medium shear modulus / mu_m"),
     ('--tm_lam_over_mu',    'TM_LAM_OVER_MU',    float,                     "'tmc': lambda / mu of the third medium"),
@@ -197,6 +203,10 @@ ninc        = int(args.nb_increments)
 save_per_it =  args.save_per_it
 if PREDICTOR == 'default':                    # Martin's 'solid' for the direct solver, 'auto' for CG
     PREDICTOR = 'solid' if SOLVER == 'direct' else 'auto'
+if element_type == 'bilinear_rectangle' and INTEGRATION == 'full' and MPI.COMM_WORLD.rank == 0:
+    # Q1 + full integration locks volumetrically for both materials (Lambda/mu = 100 or 1000)
+    print('WARNING: --element bilinear_rectangle with --integration full LOCKS for this material; use --integration sri',
+          flush=True)
 if args.eps_max is not None:
     EPS_MAX[LOAD_DIRECTION] = args.eps_max
 if args.y_max is not None:
@@ -297,7 +307,9 @@ file_folder_path   = os.path.dirname(os.path.realpath(__file__))
 run_tag            = ('' if tuple(CELLS) == (1, 1) else f'_cells{CELLS[0]}x{CELLS[1]}') + \
                      ('' if IMPERFECTION == 0 else f'_imp{IMPERFECTION:g}') + ('_gpu' if DEVICE == 'gpu' else '') + \
                      (f'_TM{TM_MU:g}_a{REG_ALPHA:g}' if VOID == 'tmc' else '') + \
-                     ('_kK' if VOID == 'tmc' and REG_MODULUS == 'K' else '') + (f'_{RUN_TAG}' if RUN_TAG else '')
+                     ('_kK' if VOID == 'tmc' and REG_MODULUS == 'K' else '') + \
+                     {'biquadratic_rectangle': '', 'bilinear_rectangle': '_Q1',
+                      'biquadratic_rectangle_lobatto': '_Q2L'}[element_type] + (f'_{RUN_TAG}' if RUN_TAG else '')
 solver_tag         = preconditioner_type if SOLVER == 'cg' else 'direct'     # folder: ..._Green_... or ..._direct_...
 data_folder_path   = (file_folder_path + '/exp_data/' + script_name + '/'
                       + f'Nx={number_of_pixels[0]}Ny={number_of_pixels[1]}_{solver_tag}_{LOAD_DIRECTION}_{MATERIAL}_{INTEGRATION}{run_tag}/')
