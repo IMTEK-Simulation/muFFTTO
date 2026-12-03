@@ -262,11 +262,14 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
       :meth:`muFFTTO.domain.Discretization.boundary_constraints`). Parallel planes: ``S`` is block-circulant along
       them and is inverted exactly by an FFT over the planes (setup: one Green application per plane and component).
       Planes of several directions (the faces of a box): inner PCG, each family of parallel planes inverted by its
-      FFT (block Jacobi; dofs at the crossings belong to every family that contains them).
+      FFT (block Jacobi; dofs at the crossings belong to every family that contains them). Further fixed dofs
+      that are not on full planes (e.g. the nodes in contact with an obstacle, on top of a clamped face): a Schur
+      complement, ``S_ee - S_ep S_pp^-1 S_pe``, assembled (one Green application and one plane solve per further
+      dof) and factorized; the plane block keeps its FFT solve.
     * ``'dense'``: ``S`` assembled (one Green application per fixed dof) and factorized; for few fixed dofs.
     * ``'cg'``: inner CG with ``S`` applied by one Green application per step, for any fixed set.
-    * ``'auto'`` (default): ``'planes'`` if the fixed dofs are full planes, else ``'dense'`` up to 1000 fixed dofs,
-      else ``'cg'``.
+    * ``'auto'`` (default): ``'planes'`` if the fixed dofs contain full planes and at most 1000 further dofs, else
+      ``'dense'`` up to 1000 fixed dofs, else ``'cg'``.
 
     An inner iteration must be accurate (relative residual ``tol``; a loose inner solve makes the preconditioner
     change between outer iterations, and the outer CG breaks down).
@@ -292,6 +295,8 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
     ----------
     nb_fixed : int
         ``m``, the number of fixed dofs.
+    nb_extra : int
+        ``'planes'``: the fixed dofs that are not on full planes (handled by the Schur complement).
     solver : str
         The solve of ``S`` that is used (``'planes'``, ``'dense'`` or ``'cg'``).
     inner_iterations : list of int
@@ -323,17 +328,26 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
 
         # the translations at the fixed dofs, B = P N [m, nb]
         self._B = np.stack([(self.dofs[0] == c).astype(float) for c in range(self.nb_components)], axis=1)
-        families = self._plane_families() if solver in ('auto', 'planes') else None
-        if solver == 'planes' and families is None:
-            raise ValueError("solver='planes': the fixed dofs are not full grid planes")
+        families, on_planes = self._plane_families() if solver in ('auto', 'planes') else ([], None)
+        if solver == 'planes' and not families:
+            raise ValueError("solver='planes': the fixed dofs contain no full grid planes")
+        extra = np.flatnonzero(~on_planes) if families else np.zeros(0, dtype=np.intp)
         if solver == 'auto':
-            solver = 'planes' if families else ('dense' if self.nb_fixed <= self.DENSE_LIMIT else 'cg')
+            if families and len(extra) <= self.DENSE_LIMIT:
+                solver = 'planes'
+            else:
+                solver = 'dense' if self.nb_fixed <= self.DENSE_LIMIT else 'cg'
         if solver not in ('planes', 'dense', 'cg'):
             raise ValueError(f"Unknown solver {solver!r}; choose from 'auto', 'planes', 'dense', 'cg'")
         self.solver = solver
         self.tol = tol if tol is not None else (1e-8 if solver == 'cg' else 1e-6)
+        self.nb_extra = len(extra) if solver == 'planes' else 0
         if solver == 'planes':
             self._families = [self._family_symbol(axis, rows) for axis, rows in families]
+            self._on_planes = on_planes.astype(float)                  # 1 on the dofs of the planes, 0 on the others
+            self._extra = extra if len(extra) else None
+            if self._extra is not None:
+                self._setup_schur_complement()
         elif solver == 'dense':
             self._factor = self._assemble_and_factorize()
         # elimination of the translations: W = S^-1 B, mu = (B^T W)^-1 (B^T S^-1 g - N^T r)
@@ -386,11 +400,11 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
 
     # ---------------------------------------------------------------- full grid planes
     def _plane_families(self):
-        """The fixed dofs as full grid planes: ``[(axis, rows)]``, one entry per normal axis with ``rows`` the
-        (plane index, component) of its planes; None if the fixed dofs are not a union of full planes."""
+        """The full grid planes among the fixed dofs: ``[(axis, rows)]``, one entry per normal axis with ``rows``
+        the (plane index, component) of its planes, and the boolean mask of the fixed dofs that lie on them."""
         disc = self.discretization
         if disc.nb_nodes_per_pixel != 1:
-            return None
+            return [], None
         grid = np.asarray(disc.nb_of_pixels_global)
         component, pixel = self.dofs[0], self.dofs[2:]
         covered = np.zeros(self.nb_fixed, dtype=bool)
@@ -405,7 +419,7 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
                     covered |= (component == c) & (pixel[axis] == p)
             if rows:
                 families.append((axis, rows))
-        return families if covered.all() else None
+        return families, covered
 
     def _family_symbol(self, axis, rows):
         """The FFT inverse of ``S`` restricted to one family of parallel planes (normal ``axis``, ``rows`` (plane,
@@ -459,14 +473,53 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
             unit[j] = 0.0
         return scipy.linalg.cho_factor(0.5 * (S + S.T))
 
+    def _setup_schur_complement(self):
+        """The fixed dofs off the planes (``e``): the columns ``S e_j`` (one Green application each), ``Y =
+        S_pp^-1 S_pe`` (one plane solve each) and the factorized Schur complement ``S_ee - S_ep Y``."""
+        import scipy.linalg
+        unit = np.zeros(self.nb_fixed)
+        self._S_extra = np.empty((self.nb_fixed, len(self._extra)))
+        for j, position in enumerate(self._extra):
+            unit[position] = 1.0
+            self._S_extra[:, j] = self._apply_S(unit)
+            unit[position] = 0.0
+        self._Y = np.stack([self._solve_planes(self._S_extra[:, j] * self._on_planes, tol=min(self.tol, 1e-10))
+                            for j in range(len(self._extra))], axis=1)
+        planes = self._on_planes > 0
+        schur = self._S_extra[self._extra] - self._S_extra[planes].T @ self._Y[planes]
+        self._schur = scipy.linalg.cho_factor(0.5 * (schur + schur.T))
+
+    def _solve_planes(self, g, tol=None):
+        """``S_pp^-1 g_p`` on the dofs of the planes (zero on the others): exact for one family of parallel planes,
+        else an inner PCG preconditioned by the plane FFTs."""
+        if len(self._families) == 1:
+            return self._apply_families(g)
+
+        def apply_S_planes(y):
+            return self._on_planes * self._apply_S(self._on_planes * y)
+
+        return self._pcg(apply_S_planes, self._apply_families, self._on_planes * g, tol)
+
     def _solve_S(self, g, tol=None):
-        """``S^-1 g``: exact (one family of planes, dense) or by an inner (P)CG to the relative residual ``tol``."""
+        """``S^-1 g``: exact (one family of planes, dense), by block elimination (planes and further dofs) or by an
+        inner (P)CG to the relative residual ``tol``."""
         if self.solver == 'dense':
             import scipy.linalg
             return scipy.linalg.cho_solve(self._factor, g)
-        if self.solver == 'planes' and len(self._families) == 1:
-            return self._apply_families(g)
-        precondition = self._apply_families if self.solver == 'planes' else (lambda residual: residual)
+        if self.solver == 'planes':
+            if self._extra is None:
+                return self._solve_planes(g, tol)
+            import scipy.linalg
+            w = self._solve_planes(g, tol)                                         # S_pp^-1 g_p
+            planes = self._on_planes > 0
+            reaction_extra = scipy.linalg.cho_solve(self._schur, g[self._extra] - self._S_extra[planes].T @ w[planes])
+            out = w - self._Y @ reaction_extra                                     # S_pp^-1 (g_p - S_pe lambda_e)
+            out[self._extra] = reaction_extra
+            return out
+        return self._pcg(self._apply_S, lambda residual: residual, g, tol)
+
+    def _pcg(self, apply, precondition, g, tol=None):
+        """An inner PCG for ``apply(x) = g`` to the relative residual ``tol``."""
         tol = self.tol if tol is None else tol
         x, residual = np.zeros_like(g), g.copy()
         z = precondition(residual)
@@ -475,7 +528,7 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
         while np.linalg.norm(residual) > target:
             if iterations == 10 * self.nb_fixed + 100:
                 raise RuntimeError(f'CorrectedGreen: the inner CG did not converge (tol {tol:g})')
-            image = self._apply_S(direction)
+            image = apply(direction)
             alpha = rz / (direction @ image)
             x += alpha * direction
             residual -= alpha * image

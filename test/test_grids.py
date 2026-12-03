@@ -1531,6 +1531,107 @@ def test_serial_and_mpi_give_the_same_results(tmp_path):
     assert results[2]['tail'] and not results[1]['tail']          # 2 ranks: the coarse levels on rank 0
 
 
+
+# ---------------------------------------------------------------------------
+# isoparametric biquadratic elements: the positions of all nodes
+# ---------------------------------------------------------------------------
+def _curved_row_map(points, amplitude=0.03, row=0.5):
+    """y' = y + f(x) g(y): the row y = row follows f(x) = a sin(2 pi x), the bottom row and the top stay straight"""
+    f = amplitude * np.sin(2 * np.pi * points[0])
+    g = np.where(points[1] <= row, points[1] / row, (1 - points[1]) / (1 - row))
+    moved = points.copy()
+    moved[1] = points[1] + f * g
+    return moved
+
+
+@pytest.mark.parametrize('nodes', ['all', 'vertices'])
+def test_biquadratic_elements_follow_a_curved_row(nodes):
+    """The area under a curved row of nodes, over half the period: with the positions of all nodes the edges of the
+    elements are the quadratic interpolants of the curve (Simpson's rule of f, isoparametric), with the vertices only
+    they are chords (the trapezoidal rule, subparametric). Both to round-off."""
+    n = 8
+    cell = domain.PeriodicUnitCell(domain_size=[1.0, 1.0], problem_type='elasticity')
+    disc = domain.Discretization(cell, nb_of_pixels_global=(n, n), element_type='biquadratic_rectangle', grid='adapted')
+    if nodes == 'all':
+        disc.grid.set_grid_deformation(_curved_row_map(disc.grid.regular_node_coordinates()))
+    else:
+        disc.grid.set_grid_deformation(_curved_row_map(disc.grid.regular_vertex_coordinates()))
+    below = (np.arange(n)[:, None] < n // 2) & (np.arange(n)[None, :] < n // 2)       # x < 1/2, y < the row
+    area = np.sum(np.asarray(disc.quadrature_weights)[:, None, None] * to_host(disc.grid.J.s) * below)
+    x = np.arange(n // 2 + 1) / n
+    f = 0.03 * np.sin(2 * np.pi * x)
+    f_mid = 0.03 * np.sin(2 * np.pi * (x[1:] + x[:-1]) / 2)
+    rule = np.sum(f[:-1] + 4 * f_mid + f[1:]) / (6 * n) if nodes == 'all' else np.sum(f[:-1] + f[1:]) / (2 * n)
+    assert area == pytest.approx(0.25 + rule, rel=1e-13)
+    assert abs(area - (0.25 + 0.03 / np.pi)) < (2e-6 if nodes == 'all' else 1e-3)
+
+
+def test_all_node_coordinates_reproduce_the_vertex_map():
+    """The nodes that the vertex map places (multilinear in every pixel), given as all nodes: the same F^-1 and J; and
+    a wrong shape is rejected."""
+    cell = domain.PeriodicUnitCell(domain_size=[1.0, 0.7], problem_type='elasticity')
+    disc = domain.Discretization(cell, nb_of_pixels_global=(6, 4), element_type='biquadratic_rectangle', grid='adapted')
+    X = disc.grid.regular_vertex_coordinates()
+    disc.grid.set_grid_deformation(X + 0.02 * np.sin(2 * np.pi * X[::-1] / np.reshape([0.7, 1.0], (2, 1, 1))))
+    F_inv, J = to_host(disc.grid.F_inv.s).copy(), to_host(disc.grid.J.s).copy()
+    nodes = disc.grid.regular_node_coordinates()                                # [2, 12, 8]
+    d = to_host(disc.grid.displacement.s)                                       # [2, 4, 6, 4] (serial)
+    for n, (ox, oy) in enumerate(((0, 0), (1, 0), (0, 1), (1, 1))):
+        nodes[:, ox::2, oy::2] += d[:, n]
+    disc.grid.set_grid_deformation(nodes)
+    np.testing.assert_allclose(to_host(disc.grid.F_inv.s), F_inv, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(to_host(disc.grid.J.s), J, rtol=0, atol=1e-13)
+    with pytest.raises(ValueError, match='all nodes'):
+        disc.grid.set_grid_deformation(nodes[:, :-1])
+
+
+# ---------------------------------------------------------------------------
+# grid adaptation: rectangular grids, bodies with faces
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('method', ['zecevic', 'snap'])
+def test_adaptation_on_a_rectangular_grid(method):
+    """A grid of 32 x 16 square pixels (cell 1 x 0.5): valid, and the fitted grid misassigns much less area than the
+    staircase of the regular grid."""
+    d_g, phase, info = grid_adaptation.adapt_grid((32, 16), 'circle_inclusion', method=method, verbose=False)
+    assert d_g.shape == (2, 32, 16) and phase.shape == (32, 16)
+    assert info['min_gauss_J'] > 0
+    regular = grid_adaptation.grid_quality(np.zeros_like(d_g), phase, 'circle_inclusion')
+    assert info['misassigned_area'] < 0.5 * regular['misassigned_area']
+
+
+@pytest.mark.parametrize('boundary', ['sliding', 'fixed'])
+def test_adaptation_of_a_body_with_faces(boundary):
+    """The geometry on the body (a circle cut by the bottom face), the void frame kept, the nodes of the faces only
+    along them ('sliding') or kept ('fixed'); the nodes of the interface on the circle; a sliding face stays planar
+    for boundary_constraints."""
+    body = domain.Domain([1.0, 1.0], 'elasticity', boundaries={'bottom': 'sliding', 'top': 'free', 'left': 'free'},
+                         void_thickness=1 / 16)
+    disc = domain.Discretization(body, nb_of_pixels_global=(32, 32), element_type='bilinear_rectangle',
+                                 grid='adapted')
+    X = disc.grid.regular_vertex_coordinates()
+
+    def circle(points):                                # on the body: radius 0.3 around (0.5, 0.25)
+        return ((points[0] - 0.5) ** 2 + (points[1] - 0.25) ** 2 > 0.3 ** 2).astype(float)
+
+    x, phase = grid_adaptation.zecevic(disc, circle, boundary=boundary, verbose=False)
+    disc.grid.set_grid_deformation(x, phase=phase)
+    (i0, j0), n, h = disc.body_pixel_offset, 32, 1 / 32
+    body_nodes = np.zeros(X.shape[1:], dtype=bool)
+    body_nodes[i0:i0 + n + 1, j0:j0 + n + 1] = True
+    np.testing.assert_array_equal(x[:, ~body_nodes], X[:, ~body_nodes])                 # the frame
+    faces = body_nodes.copy()
+    faces[i0 + 1:i0 + n, j0 + 1:j0 + n] = False
+    bottom = np.zeros_like(faces)
+    bottom[i0:i0 + n + 1, j0] = True
+    np.testing.assert_array_equal(x[1, bottom], X[1, bottom])                          # planar
+    if boundary == 'fixed':
+        np.testing.assert_array_equal(x[:, faces], X[:, faces])
+    else:
+        assert np.abs(x[0, bottom] - X[0, bottom]).max() > 0.1 * h                    # slides along it
+    radius = np.hypot(x[0] - disc.body_origin[0] - 0.5, x[1] - disc.body_origin[1] - 0.25)
+    assert np.sum(np.abs(radius - 0.3) < 1e-3 * h) > 20                               # on the circle (regular: 0)
+    disc.boundary_constraints()                                                        # the sliding face: planar
+
 if __name__ == '__main__':
     # entry point of test_serial_and_mpi_give_the_same_results: mpirun -n <n> python test_grids.py <output.json>
     warnings.simplefilter('ignore')

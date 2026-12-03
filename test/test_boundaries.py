@@ -372,6 +372,82 @@ def test_corrected_green_rejects_bad_input():
         preconditioners.CorrectedGreen(disc, isotropic(2), single, formulation='small_strain', solver='planes')
 
 
+@pytest.mark.parametrize('size, nb_pixels, boundaries, tolerance', [
+    ([1.0, 0.5], (16, 8), {'bottom': 'clamped', 'top': 'free'}, 1e-11),            # one family + nodes: exact
+    ([0.6, 0.4], (12, 8), {'left': 'clamped', 'bottom': 'clamped'}, 1e-5),          # two families + nodes: PCG
+    ([0.6, 0.4, 0.3], (6, 4, 3), {'bottom': 'clamped', 'top': 'free'}, 1e-11),      # 3D, one family + nodes
+])
+def test_corrected_green_with_planes_and_further_nodes(size, nb_pixels, boundaries, tolerance):
+    """Clamped planes and further fixed dofs (the vertical displacement of some nodes of the top face, like the nodes
+    in contact with an obstacle): the planes keep their FFT solve, the further dofs a Schur complement, and the
+    corrected Green is still the inverse of the constrained reference problem."""
+    dim = len(size)
+    disc = body_discretization(size, boundaries, nb_pixels)
+    C = isotropic(dim)
+    material = disc.get_material_data_size_field_mugrid(name='C_ref')
+    material.s[...] = C.reshape(C.shape + (1,) * (dim + 1))
+    top = disc.face_node_mask('top')
+    position = np.asarray(disc.fft.icoords)
+    contact = np.zeros(disc.unknown_size, dtype=bool)
+    contact[1] = top & (np.abs(position[0] - nb_pixels[0] // 2) <= 2)[np.newaxis]
+    bc = disc.boundary_constraints(extra_mask=contact, extra_values=-0.01)
+    M = preconditioners.CorrectedGreen(disc, C, bc, formulation='small_strain')
+    assert M.solver == 'planes' and M.nb_extra == int(global_sum(disc, contact))
+    x, Kx, z = (disc.get_unknown_size_field(name=name) for name in ('x', 'Kx', 'z'))
+    x.s[...] = np.random.default_rng(1).normal(size=x.s.shape)
+    bc.apply_free_node_projection(x)
+    bc.project_operator(lambda v, Kv: disc.apply_system_matrix_mugrid(material, v, Kv, formulation='small_strain'))(
+        x, Kx)
+    M.apply(Kx, z)
+    np.testing.assert_allclose(z.s, x.s, rtol=0, atol=tolerance * np.abs(x.s).max())
+
+
+def test_extra_dofs_void_nodes_reactions_and_fixed_unknowns():
+    """boundary_constraints with further prescribed dofs (they win over a face) and with the void nodes fixed; the
+    reactions balance the applied forces; fixed_unknowns lets a direct solver factorize the free part of K."""
+    from muFFTTO import direct_solvers, sparse_assembly
+    disc = body_discretization([1.0, 0.25], {'left': 'clamped', 'bottom': 'free'}, (16, 4), void_thickness=0.125)
+    shape = tuple(disc.unknown_size)
+    corner = np.zeros(shape, dtype=bool)
+    corner[0][disc.face_node_mask('left') & disc.face_node_mask('bottom')] = True        # a node of the clamp
+    bc = disc.boundary_constraints(prescribed={'left': [0.0, 0.0]}, extra_mask=corner, extra_values=0.02)
+    values = np.zeros(shape)
+    values[bc._indices] = to_host(bc.prescribed_values)
+    assert values[corner].min() == 0.02                                                   # the extra value wins
+    free_body = body_discretization([1.0, 0.2], {'left': 'free'}, (10, 2))
+    with pytest.raises(ValueError, match='no clamped'):
+        free_body.boundary_constraints()
+    pinned = np.zeros(tuple(free_body.unknown_size), dtype=bool)
+    pinned[(slice(None), 0) + tuple(free_body.body_pixel_offset)] = True                  # one node, both components
+    assert free_body.boundary_constraints(extra_mask=pinned).nb_constrained_dofs == 2
+    # the void nodes: no node of the body, all nodes that touch no body pixel
+    void = disc.void_node_mask()
+    nx, ny = disc.nb_of_pixels_global
+    assert void.sum() == nx * ny - 17 * 5 and not (void & disc.face_node_mask('left', through_void=False)).any()
+    # reactions: the clamp carries the traction on the right face
+    C = isotropic(2)
+    material = solid_material(disc, C)
+    bc = disc.boundary_constraints()
+    forces = disc.boundary_forces({'right': [0.0, -1e-3]})
+    u, _, _ = solve(disc, material, C, bc, forces, tol=1e-10)
+
+    def K(v, Kv):
+        disc.apply_system_matrix_mugrid(material, v, Kv, formulation='small_strain')
+
+    reactions = bc.reactions(K, u, forces)
+    np.testing.assert_allclose([global_sum(disc, reactions.s[c]) for c in range(2)], [0.0, 1e-3 * 0.25], atol=1e-10)
+    # a direct solver: singular with free void nodes, positive definite with them fixed
+    tangent = sparse_assembly.SparseAssembly(disc).assemble(
+        lambda dG: np.einsum('ijkl,klq...->ijq...', C, 0.5 * (dG + np.swapaxes(dG, 0, 1)))
+        * to_host(material.terms[0][0].s)[0])
+    for fix_void, regular in ((False, False), (True, True)):
+        fixed = disc.boundary_constraints(fix_void_nodes=fix_void).fixed_unknowns
+        free = np.setdiff1d(np.arange(tangent.shape[0]), fixed)
+        solver = direct_solvers.symmetric_solver('scipy')
+        negative = solver.factorise(tangent[free][:, free])
+        assert (negative == 0) == regular
+
+
 # ---------------------------------------------------------------------------
 # faces of adapted grids
 # ---------------------------------------------------------------------------

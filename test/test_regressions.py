@@ -207,7 +207,7 @@ def test_findS_accepts_lists():
 def test_orthotropic_tensor_matches_inverted_compliance():
     """Reduced (plane-stress) orthotropic stiffness = inverse of the compliance."""
     E1, E2, G12, nu12 = 10.0, 2.0, 1.5, 0.3
-    C = material_models.get_orthotropic_stiffness_tensor_plane_strain(E1, E2, G12, nu12)
+    C = material_models.get_orthotropic_stiffness_tensor_plane_stress(E1, E2, G12, nu12)
     compliance = np.array([[1 / E1, -nu12 / E1],
                            [-nu12 / E1, 1 / E2]])
     stiffness = np.linalg.inv(compliance)
@@ -216,6 +216,34 @@ def test_orthotropic_tensor_matches_inverted_compliance():
     np.testing.assert_allclose(C[0, 0, 1, 1], stiffness[0, 1])
     np.testing.assert_allclose(C[1, 1, 0, 0], stiffness[1, 0])
     np.testing.assert_allclose(C[0, 1, 0, 1], G12)
+
+
+def test_orthotropic_plane_strain_is_the_in_plane_block_of_the_3d_stiffness():
+    """Isotropic constants: lambda + 2 mu and lambda; the plane-constants-only call raises (it used to return plane
+    stress); an orthotropic material: stiffer than plane stress, and C11 - C12^2 / C22 = 1 / S11 of the plane block."""
+    E, nu = 3.0, 0.25
+    lam, mu = material_models.get_lame_parameters(E, nu)
+    C = material_models.get_orthotropic_stiffness_tensor_plane_strain(E, E, mu, nu, E3=E, nu13=nu, nu23=nu)
+    np.testing.assert_allclose([C[0, 0, 0, 0], C[1, 1, 1, 1], C[0, 0, 1, 1], C[0, 1, 0, 1]],
+                               [lam + 2 * mu, lam + 2 * mu, lam, mu])
+    with pytest.raises(TypeError, match='plane_stress'):
+        material_models.get_orthotropic_stiffness_tensor_plane_strain(E, E, mu, nu)
+    strain = material_models.get_orthotropic_stiffness_tensor_plane_strain(10.0, 2.0, 1.5, 0.3, E3=4.0, nu13=0.2,
+                                                                          nu23=0.35)
+    stress = material_models.get_orthotropic_stiffness_tensor_plane_stress(10.0, 2.0, 1.5, 0.3)
+    assert strain[0, 0, 0, 0] > stress[0, 0, 0, 0] and strain[1, 1, 1, 1] > stress[1, 1, 1, 1]
+
+
+def test_lame_parameters_from_bulk_and_shear_use_the_3d_bulk_modulus():
+    """K, G of (E, nu) give the Lame parameters of (E, nu) in 2D (plane strain) and 3D, and the same tensor as
+    get_elastic_material_tensor."""
+    E, nu = 1.0, 0.2
+    K, G = material_models.get_bulk_and_shear_modulus(E, nu)
+    for dim in (2, 3):
+        lam, mu = material_models.get_lame_parameters_from_bulk_and_shear(K, G, dim)
+        np.testing.assert_allclose((lam, mu), material_models.get_lame_parameters(E, nu))
+        np.testing.assert_allclose(material_models.get_elastic_tensor_from_lame(dim, lam, mu),
+                                   material_models.get_elastic_material_tensor(dim, K, G))
 
 
 def test_voigt_notation_rejects_unsupported_dimension():

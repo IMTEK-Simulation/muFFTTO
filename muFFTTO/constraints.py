@@ -278,6 +278,35 @@ class NodalConstraints:
         self.apply_free_node_projection(self._K_u_D_field)
         rhs_inxyz.s[...] -= self._K_u_D_field.s
 
+    # ------------------------------------------------------------------
+    # reactions, and the fixed unknowns for direct solvers
+    # ------------------------------------------------------------------
+    def reactions(self, K_fun, u_inxyz, forces_inxyz=None, name=None):
+        """
+        The reactions ``P(K u - f)``: the forces that the constraints exert at the constrained dofs (zero on the
+        free dofs), e.g. the contact forces of an obstacle or the support forces of a clamp.
+
+        K_fun(x, Kx) : operator that writes ``K x`` (or the internal forces of a nonlinear problem) into Kx.
+        u_inxyz : the solution, with the prescribed values (:meth:`impose_prescribed_values`).
+        forces_inxyz : the external forces ``f`` (default none).
+        Returns a field of the unknown size (name ``<name of the constraints>_reactions``).
+        """
+        reactions = self.discretization.get_unknown_size_field(name=name or self.name + '_reactions')
+        K_fun(u_inxyz, reactions)
+        if forces_inxyz is not None:
+            reactions.s[...] -= forces_inxyz.s
+        self.apply_constrained_node_projection(reactions)
+        return reactions
+
+    @property
+    def fixed_unknowns(self):
+        """The constrained dofs as indices into ``field.s.ravel()`` of the local subdomain (numpy): the ``fixed``
+        unknowns of a solver that works on flat arrays (e.g. :func:`muFFTTO.solvers_nonlinear.trust_region_exact`;
+        their values: :meth:`impose_prescribed_values` on the start point)."""
+        if not self.nb_local_constrained_dofs:
+            return np.zeros(0, dtype=np.intp)
+        return np.ravel_multi_index(tuple(np.asarray(self._dofs_local).T), self._shape)
+
     def __repr__(self):
         return (f"{self.__class__.__name__}(name='{self.name}', "
                 f"nb_constrained_dofs={self.nb_constrained_dofs}, device='{self.device}')")
@@ -336,7 +365,22 @@ def face_node_mask(discretization, face, through_void=False):
     return mask
 
 
-def boundary_constraints(discretization, prescribed=None, name='boundary_constraints'):
+def void_node_mask(discretization):
+    """Boolean mask ``[n, x, y(, z)]`` of the local nodes that touch no pixel of the body (numpy): the nodes inside
+    the void frame of a :class:`muFFTTO.domain.Domain`. They carry no stiffness; a direct solver needs them fixed
+    (``boundary_constraints(fix_void_nodes=True)``), CG does not."""
+    position = _node_indices(discretization)                                   # [dim, n, x, y(, z)]
+    inside = np.ones(position.shape[1:], dtype=bool)
+    for axis in range(discretization.domain_dimension):
+        if axis not in discretization.domain.periodic_axes:
+            lower = discretization.body_pixel_offset[axis]
+            upper = lower + discretization.nb_body_pixels[axis]
+            inside &= (position[axis] > lower - 1e-9) & (position[axis] < upper + 1e-9)
+    return ~inside
+
+
+def boundary_constraints(discretization, prescribed=None, extra_mask=None, extra_values=0.0, fix_void_nodes=False,
+                         name='boundary_constraints'):
     """The constraints of the clamped and sliding faces of the body, a :class:`NodalConstraints`.
 
     Every such face fixes its whole grid plane, through the void frame (zero stiffness: the same problem; the
@@ -356,16 +400,26 @@ def boundary_constraints(discretization, prescribed=None, name='boundary_constra
         ``face: value``. Clamped face: the displacement vector of the face (or the temperature), sliding face: its
         normal displacement. Default 0 on every face. Change later with
         :meth:`NodalConstraints.set_prescribed_values`.
+    extra_mask : array_like of bool, optional
+        Further prescribed dofs, e.g. the nodes in contact with a rigid obstacle: broadcastable to
+        ``[f, n, x, y(, z)]`` of the local subdomain (a node mask ``[n, x, y(, z)]`` fixes all components).
+    extra_values : float or array_like, optional
+        Their values, broadcastable to ``[f, n, x, y(, z)]`` (default 0); they win over a face at shared dofs.
+    fix_void_nodes : bool, optional
+        Also fix (to 0) the nodes that touch no pixel of the body (:func:`void_node_mask`): they have no stiffness,
+        which a direct solver cannot handle (CG can).
     name : str, optional
         Prefix of the work fields.
     """
     domain = discretization.domain
-    if not any(kind in ('clamped', 'sliding') for kind in domain.boundaries.values()):
-        raise ValueError('The domain has no clamped or sliding face')
+    if extra_mask is None and not any(kind in ('clamped', 'sliding') for kind in domain.boundaries.values()):
+        raise ValueError('The domain has no clamped or sliding face (and no extra_mask)')
     prescribed = dict(prescribed or {})
     shape = tuple(discretization.unknown_size)                                 # [f, n, x, y(, z)]
     mask = np.zeros(shape, dtype=bool)
     values = np.zeros(shape)
+    if fix_void_nodes:
+        mask |= void_node_mask(discretization)[np.newaxis]
     for face in domain.faces(discretization.domain_dimension):
         kind = domain.boundaries[face]
         if kind not in ('clamped', 'sliding'):
@@ -380,6 +434,10 @@ def boundary_constraints(discretization, prescribed=None, name='boundary_constra
         for component, component_value in zip(components, value):
             mask[component] |= plane
             values[component][plane] = component_value
+    if extra_mask is not None:
+        extra = np.broadcast_to(np.asarray(to_host(extra_mask), dtype=bool), shape)
+        mask |= extra
+        values = np.where(extra, np.broadcast_to(np.asarray(to_host(extra_values), dtype=float), shape), values)
     return NodalConstraints.from_mask(discretization, constrained_mask=mask, prescribed_values=values, name=name)
 
 

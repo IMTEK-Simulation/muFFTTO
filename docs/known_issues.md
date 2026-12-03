@@ -36,17 +36,18 @@ to a single example are listed at the end of that example's walkthrough page in
 | `domain.py` `Discretization.__init__` | The element was built twice, the second time after its attributes had been reset, which doubled the setup time of a discretization (e.g. 1.3 s instead of 0.7 s for Q2) and the zero-Laplacian warning. It is built once (2026-12-03). |
 | `discretization_library.py` | JAX, which only differentiates the shape functions of the reference element, started on the GPU of the machine if there was one, and took most of its memory at the first element setup: the CuPy fields could run out of memory, or JAX failed when the memory was in use. JAX now runs on the CPU unless `JAX_PLATFORMS` is set (2026-12-03). |
 | `domain.py` | The warnings "... is not tested for multiple nodal points per pixel" (gradient, Hessian, `apply_N_transposed_operator_mugrid`) were stale: these operators are tested with biquadratic elements (`test_grids`, `test_gradients`, `test_boundaries`, `test_sparse_assembly`). Removed. The operator setup caught every exception (bare `except`) and reported a missing Laplacian as `interpolation_op`; it catches the missing stencil only and names it (2026-12-03). |
+| `grids.AdaptedGrid.set_grid_deformation` (biquadratic elements) | It took the vertices only; the further nodes lay on the bilinear map of the pixel (subparametric), so a curved surface was a polygon with a kink at every vertex: in the third-medium Hertz contact (Q2, Dirichlet loading) the peak pressure was 11 % (n = 32) and 5 % (n = 64) above Hertz. It also takes the positions of all nodes (`regular_node_coordinates()` layout): isoparametric, 2 % and 1 %, the same as the study's own map (2026-12-03, `test/test_grids.py`). |
+| `material_models.get_lame_parameters_from_bulk_and_shear(dim=2)` | It used λ = K - G (K the in-plane bulk modulus), `get_elastic_material_tensor` λ = K - 2/3 μ (K the 3D bulk modulus, plane strain), and `example_2D_homogenization_elasticity.py` combined the 3D K of `get_bulk_and_shear_modulus` with the first: a wrong material. Both use the 3D bulk modulus now (2026-12-03, `test/test_regressions.py`). |
+| `material_models.get_orthotropic_stiffness_tensor_plane_strain` (name) | It returned the reduced plane-*stress* stiffness. That is now `get_orthotropic_stiffness_tensor_plane_stress`; the plane-strain function takes the out-of-plane constants (`E3`, `nu13`, `nu23`) and returns the in-plane block of the 3D stiffness, and raises without them (2026-12-03). |
+| `examples/topology_optimization_finite_strain/example_2D_finite_strain_TO.py` | The Newton tangent became indefinite in the first design evaluation (thin members buckle) and CG stopped with `(p, K p) <= 0`. The state is now the minimum of the strain energy by NuMPI's trust-region Newton-CG, which follows negative curvature: 210 L-BFGS iterations, 68 s, mismatch 0.14 (2026-12-03). |
+| `grid_adaptation` | Square grids on the unit cell only, and on a body with faces the methods saw the whole cell and moved the face and frame nodes. Rectangular grids of square pixels; on a body the geometry is given on the body, the frame stays and the face nodes slide along the face or stay (`boundary=`). Square grids: bit-identical (2026-12-03, `test/test_grids.py`). |
 
 ## Open: may affect results
 
 | Where | Issue |
 |-------|-------|
-| `material_models.get_elastic_material_tensor` vs `get_lame_parameters_from_bulk_and_shear(dim=2)` | In 2D, λ is computed as $K-\tfrac23\mu$ in one and $K-G$ in the other. The first treats $K$ as the 3D bulk modulus (plane strain); the second treats it as a 2D bulk modulus. This is a convention to decide, not a typo, so it has not been changed. |
-| `material_models.get_orthotropic_stiffness_tensor_plane_strain` | The formulas give the reduced plane-*stress* stiffness, despite the function name. |
 | one-point hexahedra (`trilinear_hexahedron_1Q*`) on a curved adapted grid | The centre-point rule integrates the pulled-back problem exactly only on parallelepiped voxels, so the element does not pass the patch test there: a homogeneous material gives a small nonzero right-hand side, and its $\mathbb C^{\rm eff}$ has a relative error that vanishes under refinement (about 8e-7 on 4³ voxels to 5e-9 on 32³ for a smooth map). The uniform gradient of Flanagan & Belytschko would remove it; it is not implemented. `trilinear_hexahedron` passes the patch test (theory §8.6). |
-| biquadratic elements on an adapted grid with a curved contact surface | `set_grid_deformation` takes the vertices; the further nodes lie on the bilinear map of the pixel (subparametric), so a curved surface is a polygon with a kink at every vertex. In the third-medium Hertz contact (Q2, the surface fitted to a circle, Dirichlet loading) the contact half-width matches Hertz as with all nodes on the circle, but the peak pressure is too high: 11 % at n = 32 and 5 % at n = 64, against 2 % and 1 % with all nodes on the circle. Accepting the positions of all nodes would make the elements isoparametric; not implemented. |
 | `error_bounds.TotalErrorStoppingRule` on adapted grids | The two-sided bounds stay guaranteed, but the rule compares them with the PT estimate of the algebraic error, which is not guaranteed. With the Green preconditioner of the regular grid, PCG has plateaus on which the estimate is much smaller than the true algebraic error, so the rule can stop before the algebraic error is below `theta` times the width of the interval. |
-| `examples/topology_optimization_finite_strain/example_2D_finite_strain_TO.py` | The Newton tangent becomes indefinite in the first design evaluation: CG raises `(p, K p) <= 0` (also before the consolidation, with the experimental CG). See `FINITE_STRAIN_TO_STATUS.md` there. |
 
 ## Open: legacy code that cannot run
 
@@ -56,10 +57,6 @@ Not removed yet.
 
 ## Open: questionable geometry and semantics
 
-- `v0_grid_adaptation_arbitrary.py`:
-  - Node coordinates are laid out `(2, Ny, Nx)`, the transpose of the usual `[xy, nx, ny]`.
-  - The nearest-edge projection ignores periodicity.
-  - `fix_boundary` is unused.
 - `domain.py`: the default `communicator=` argument is evaluated at import time.
 - The raw stencils `disc.gradient_op`, `disc.laplacian` and `disc.hessian_op` act on the regular grid, also when
   the grid is adapted; the `apply_*` methods of `Discretization` are grid-aware. The third-medium contact examples

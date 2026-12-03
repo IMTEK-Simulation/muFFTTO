@@ -99,6 +99,33 @@ Unreleased
   - Not yet: faces of adapted grids (`boundary_forces` raises), forces for elements with several nodes per pixel.
     Faces of adapted grids followed in step B4 (below).
 
+* Grid adaptation, materials and the finite-strain TO example (2026-12-03, `docs/known_issues.md` "Fixed"):
+  - `grid_adaptation`: rectangular grids of square pixels (`adapt_grid(..., cell=, fixed_components=)`); on a body
+    with faces `zecevic` / `snap` take the geometry on the body, keep the void frame and let the face nodes slide
+    along the faces (`boundary='sliding'`) or keep them (`'fixed'`). Square grids bit-identical.
+  - `get_lame_parameters_from_bulk_and_shear` uses the 3D bulk modulus in 2D too (plane strain), like
+    `get_elastic_material_tensor` (it used the in-plane one; results of 2D callers change).
+  - `get_orthotropic_stiffness_tensor_plane_stress` (the former formula); `..._plane_strain` needs `E3`, `nu13`,
+    `nu23` and returns the in-plane block of the 3D stiffness.
+  - `examples/topology_optimization_finite_strain/example_2D_finite_strain_TO.py`: the state by NuMPI's trust-region
+    Newton-CG (it stopped at the first indefinite tangent); it runs again.
+
+* Contact and direct solvers with boundary conditions; isoparametric biquadratic elements (2026-12-03):
+  - `disc.boundary_constraints(prescribed, extra_mask=..., extra_values=..., fix_void_nodes=False)`: further
+    prescribed dofs (e.g. the nodes in contact with an obstacle) on top of the faces, and the nodes inside the void
+    frame fixed for a direct solver (`disc.void_node_mask()`); `NodalConstraints.reactions(K, u, f)` (`P (K u - f)`,
+    contact or support forces) and `NodalConstraints.fixed_unknowns` (flat indices for
+    `solvers_nonlinear.trust_region_exact`).
+  - `CorrectedGreen` with full planes and further fixed dofs: the planes keep their FFT solve, the further dofs a
+    Schur complement (`'planes'`, `nb_extra`); the Hertz contact example uses it instead of the dense solve.
+  - `grid.set_grid_deformation` also takes the positions of all nodes (`grid.regular_node_coordinates()`): biquadratic
+    elements are then isoparametric (curved rows of nodes with quadratic edges).
+  - Example `examples/boundary_conditions/example_2D_buckling_elastica.py`: a column clamped at both ends,
+    compressed by a prescribed displacement (finite strain, Q2, trust region with a sparse direct solver), buckles at
+    Euler's load and follows the elastica; figure and video.
+  - Removed the unused `v0_otsu`, `v0_grid_adaptation_arbitrary`, `v1_grid_adaptation_methods_Zecevic` and
+    `v1_grid_adaptation_methods_Zecevic_arbitrary`.
+
 * Library inspection (2026-12-03, `docs/known_issues.md` "Fixed"):
   - A discretization builds its element once (it was built twice): about half the setup time.
   - JAX (shape-function derivatives of the reference element only) runs on the CPU unless `JAX_PLATFORMS` is set:

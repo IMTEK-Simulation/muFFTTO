@@ -1088,8 +1088,8 @@ Conventions:
 An adaptation method is any function that returns the vertex coordinates (and,
 if it decides the phases, the phase of every pixel); the library only needs
 `x`. Two methods take a discretization and return `x, phase` directly
-(`muFFTTO/grid_adaptation.py`, 2D, square grids; computed on MPI rank 0 and
-broadcast):
+(`muFFTTO/grid_adaptation.py`, 2D, grids of square pixels, also rectangular;
+computed on MPI rank 0 and broadcast):
 
 * `grid_adaptation.zecevic(disc, geometry)`: spring-based conformal grid
   (Zecevic, Lebensohn & Capolungo). Every pixel keeps the phase of its centre;
@@ -1099,6 +1099,14 @@ broadcast):
 * `grid_adaptation.snap(disc, geometry)`: nodes snapped onto the interface
   along the grid edges, Laplace relaxation of the rest; cheaper, but elements
   crossed diagonally by the interface stay cut.
+
+On a body with faces (§9) both take the geometry on the body (its unit cell,
+stretched to the body), keep the void frame where it is, and let the nodes of
+a face slide along it (`boundary='sliding'`, the default: the face stays
+planar, as a sliding face needs) or keep them (`boundary='fixed'`); outside the
+body the geometry takes the phase of the nearest body point, so the faces are
+not interfaces. Internally these are fixed components of the node
+displacement (`adapt_grid(..., fixed_components=...)`).
 
 Older modules produce nodal coordinates in their own layouts; their
 difference from the regular coordinates is the grid displacement:
@@ -1111,9 +1119,7 @@ difference from the regular coordinates is the grid displacement:
   version for arbitrary microstructures (`adapt_grid_to_arbitrary_shape`:
   edges and phases of a fine image from `muFFTTO/otsu.py`, interface nodes
   projected onto the nearest edge, spring relaxation, majority-vote labels on
-  the final grid), layout `P[xy, i, j]` as above. (`v0_grid_adaptation_arbitrary.py`,
-  `run_grid_adaptation_workflow`, is its older version with arrays row-major
-  in y, `P[xy, j, i]`: transpose them for `set_grid_deformation`.)
+  the final grid), layout `P[xy, i, j]` as above.
 * `muFFTTO/analytical_grid_adaptation.py`: a non-periodic reference
   implementation on $[-L,L]^2$ with a fixed outer boundary, layout
   `P[i, j, xy]`.
@@ -1427,7 +1433,17 @@ setup, and is essentially free afterwards (`solver='planes'`). Planes of
 several directions (the faces of a box) cross at the edges and break the
 invariance; then an inner PCG solves with $S$, each family of parallel planes
 inverted by its FFT (block Jacobi, the crossing dofs in every family that
-contains them). Arbitrary fixed dofs: $S$ assembled (one Green application per
+contains them). Planes plus further fixed dofs $e$ (e.g. the nodes in contact
+with an obstacle, on top of a clamped face): block elimination, the plane block
+$p$ by its FFT solve and the further dofs by the Schur complement
+
+$$
+\big(S_{ee} - S_{ep} S_{pp}^{-1} S_{pe}\big)\,\lambda_e = g_e - S_{ep} S_{pp}^{-1} g_p ,
+\qquad \lambda_p = S_{pp}^{-1}\,(g_p - S_{pe}\lambda_e),
+$$
+
+assembled once (one Green application and one plane solve per further dof)
+and factorized. Arbitrary fixed dofs: $S$ assembled (one Green application per
 fixed dof) and factorized (`'dense'`, for few dofs), or an inner CG with $S$
 applied by one Green application per step (`'cg'`). An inner iteration must
 be accurate (default relative residual $10^{-8}$, or $10^{-6}$ with the FFT
@@ -1484,20 +1500,37 @@ the grid as for a periodic cell.
 
 **Contact by Dirichlet conditions.** A frictionless contact with a rigid
 obstacle prescribes the normal displacement at the nodes in contact. These are
-prescribed dofs on top of the clamps, one `NodalConstraints.from_mask(disc,
-mask, values)` for both; the corrected Green then holds the clamped planes and
-the contact dofs in its capacitance matrix (solved dense or by an inner CG, as
-not all fixed dofs lie on full planes). An active set finds the contact zone:
-release the nodes with a tensile reaction, add the nodes that penetrate the
-obstacle, until nothing changes. The reactions $K u$ at the nodes in contact are
-the contact forces
+prescribed dofs on top of the clamps:
+
+```python
+bc = disc.boundary_constraints(extra_mask=contact, extra_values=obstacle)    # clamps + contact dofs
+...                                                                          # CG with CorrectedGreen
+reaction = bc.reactions(K, u)                                                # P (K u - f): contact forces
+```
+
+The corrected Green keeps the FFT solve of the clamped planes and handles the
+contact dofs by the Schur complement above. An active set finds the contact
+zone: release the nodes with a tensile reaction, add the nodes that penetrate
+the obstacle, until nothing changes
 (`examples/boundary_conditions/example_2D_hertz_contact_graded_grid.py`: a
 rigid cylinder on a layer, against Hertz).
 
-**Elements with several nodes per pixel** (biquadratic) are subparametric on an
-adapted grid: their further nodes lie on the bilinear map of the pixel (§8.3),
-so a curved face is a polygon with a kink at every vertex. Forces on their
-faces are not implemented.
+**Direct solvers.** The nodes inside the void frame (`disc.void_node_mask()`)
+have no stiffness: CG does not mind, a factorization does.
+`boundary_constraints(fix_void_nodes=True)` fixes them too, and
+`bc.fixed_unknowns` gives the fixed dofs as indices into `field.s.ravel()`, the
+`fixed` unknowns of `solvers_nonlinear.trust_region_exact` (start point:
+`bc.impose_prescribed_values`); `examples/boundary_conditions/
+example_2D_buckling_elastica.py` (a clamped column buckles at Euler's load and
+follows the elastica).
+
+**Elements with several nodes per pixel** (biquadratic): with the vertices
+moved, their further nodes lie on the bilinear map of the pixel (§8.3), so a
+curved face is a polygon with a kink at every vertex. Given the positions of
+all nodes (`grid.regular_node_coordinates()` layout), the elements are
+isoparametric and their edges follow the curve; in a third-medium Hertz
+contact this is the difference between a peak pressure 5 % and 1 % above Hertz
+at 64 pixels. Forces on their faces are not implemented.
 
 ## 10. Notation and array conventions
 

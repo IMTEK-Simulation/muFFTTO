@@ -761,10 +761,17 @@ class Discretization:
         (:func:`muFFTTO.constraints.face_node_mask`)."""
         return constraints.face_node_mask(self, face, through_void=through_void)
 
-    def boundary_constraints(self, prescribed=None, name='boundary_constraints'):
-        """The constraints of the clamped and sliding faces of the body, a
+    def boundary_constraints(self, prescribed=None, extra_mask=None, extra_values=0.0, fix_void_nodes=False,
+                             name='boundary_constraints'):
+        """The constraints of the clamped and sliding faces of the body, and of further prescribed dofs, a
         :class:`muFFTTO.constraints.NodalConstraints` (:func:`muFFTTO.constraints.boundary_constraints`)."""
-        return constraints.boundary_constraints(self, prescribed=prescribed, name=name)
+        return constraints.boundary_constraints(self, prescribed=prescribed, extra_mask=extra_mask,
+                                                extra_values=extra_values, fix_void_nodes=fix_void_nodes, name=name)
+
+    def void_node_mask(self):
+        """Boolean mask ``[n, x, y(, z)]`` of the local nodes that touch no pixel of the body
+        (:func:`muFFTTO.constraints.void_node_mask`)."""
+        return constraints.void_node_mask(self)
 
     def boundary_forces(self, tractions, name='boundary_forces'):
         """The consistent nodal forces of tractions ``{face: t}`` on faces of the body (``t`` constant or a function of

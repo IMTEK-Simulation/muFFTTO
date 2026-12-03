@@ -459,7 +459,6 @@ def hertz_contact(grid_kind, n=128):
     def K(v, Kv):
         d.apply_system_matrix_mugrid(m, v, Kv, formulation='small_strain')
 
-    bottom = d.face_node_mask('bottom', through_void=True)
     face_, on_top, place = constraints.face_nodes(d, 'top')
     segment = np.linalg.norm(np.diff(face_, axis=1), axis=0)
     share = (0.5 * (segment + np.roll(segment, 1)))[place]
@@ -469,16 +468,13 @@ def hertz_contact(grid_kind, n=128):
     for _ in range(30):
         mask = np.zeros(d.unknown_size, dtype=bool)
         values = np.zeros(d.unknown_size)
-        mask[:, bottom] = True
         mask[1, 0][on_top] = contact
-        values[1, 0][on_top] = np.where(contact, cylinder, 0.0)
-        bc_ = constraints.NodalConstraints.from_mask(d, constrained_mask=mask, prescribed_values=values)
+        values[1, 0][on_top] = cylinder
+        bc_ = d.boundary_constraints(extra_mask=mask, extra_values=values)       # clamp + contact
         no_forces = d.get_unknown_size_field(name='no_forces')
         no_forces.s[...] = 0.0
         u_, _ = solve(d, m, C2, bc_, no_forces, tol=1e-9)
-        Ku = d.get_unknown_size_field(name='Ku')
-        K(u_, Ku)
-        reaction = to_host(Ku.s)[1, 0][on_top]
+        reaction = to_host(bc_.reactions(K, u_).s)[1, 0][on_top]
         release = contact & (reaction > 0)
         penetrate = ~contact & (to_host(u_.s)[1, 0][on_top] > cylinder + 1e-12)
         if not release.any() and not penetrate.any():

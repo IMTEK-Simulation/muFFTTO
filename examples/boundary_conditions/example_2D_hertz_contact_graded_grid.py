@@ -9,10 +9,11 @@ prescribes the vertical displacement (parabolic cylinder, as in Hertz's theory),
 
 and the horizontal one is free. These are Dirichlet conditions on the nodes in contact, on top of the clamp:
 
-    mask[:, bottom] = True                    # clamp: both components
-    mask[1][in_contact] = True                # contact: u_y = cylinder
-    bc = constraints.NodalConstraints.from_mask(disc, mask, values)
+    contact[1][on_top] = in_contact           # the vertical displacement of the nodes in contact
+    bc = disc.boundary_constraints(extra_mask=contact, extra_values=cylinder)      # clamp + contact
+    reaction = bc.reactions(K, u)             # K u at the fixed dofs: the contact forces
 
+The corrected Green keeps the FFT solve of the clamped plane and handles the contact dofs by a Schur complement.
 The contact zone is not known in advance. An active set finds it: start with the nodes inside the cylinder, solve,
 release the nodes that the cylinder would have to pull (a tensile reaction), add the nodes that penetrate it, repeat
 until nothing changes. The contact pressure is the reaction at the nodes in contact divided by their share of the
@@ -75,7 +76,6 @@ def contact(grid):
         disc.apply_system_matrix_mugrid(material, x, Kx, formulation='small_strain')
 
     sum_all = disc.mpi_reduction.sum
-    bottom = disc.face_node_mask('bottom', through_void=True)                 # [node, x, y]
     face, on_top, place = constraints.face_nodes(disc, 'top')              # the surface (all ranks), its local nodes
     segment = np.linalg.norm(np.diff(face, axis=1), axis=0)                 # periodic: the first node at the end again
     share = (0.5 * (segment + np.roll(segment, 1)))[place]                  # the surface of every local node
@@ -85,12 +85,11 @@ def contact(grid):
         cylinder = -delta + (x_surface - x_c) ** 2 / (2 * R)               # u_y it prescribes at the surface nodes
         in_contact = cylinder < 0                                           # start: the nodes inside the cylinder
         for active_set_iteration in range(1, 31):
-            mask = np.zeros(disc.unknown_size, dtype=bool)
+            contact = np.zeros(disc.unknown_size, dtype=bool)                   # u_y of the nodes in contact
             values = np.zeros(disc.unknown_size)
-            mask[:, bottom] = True
-            mask[1, 0][on_top] = in_contact
-            values[1, 0][on_top] = np.where(in_contact, cylinder, 0.0)
-            bc = constraints.NodalConstraints.from_mask(disc, constrained_mask=mask, prescribed_values=values)
+            contact[1, 0][on_top] = in_contact
+            values[1, 0][on_top] = cylinder
+            bc = disc.boundary_constraints(extra_mask=contact, extra_values=values)       # clamp + contact
             M = preconditioners.CorrectedGreen(disc, C, bc, formulation='small_strain')
             rhs, u = disc.get_unknown_size_field(name='rhs'), disc.get_unknown_size_field(name='u')
             rhs.s[...] = 0.0
@@ -99,9 +98,7 @@ def contact(grid):
             _, info = solvers.conjugate_gradients(disc.communicator, disc.field_collection, bc.project_operator(K),
                                                   rhs, u, M.apply, tol=1e-9, maxiter=5000)
             bc.impose_prescribed_values(u)
-            Ku = disc.get_unknown_size_field(name='Ku')
-            K(u, Ku)
-            reaction = to_host(Ku.s)[1, 0][on_top]                          # force of the cylinder on the surface
+            reaction = to_host(bc.reactions(K, u).s)[1, 0][on_top]          # force of the cylinder on the surface
             u_y = to_host(u.s)[1, 0][on_top]
             release = in_contact & (reaction > 0)                           # the cylinder would pull
             penetrate = ~in_contact & (u_y > cylinder + 1e-12 * delta)

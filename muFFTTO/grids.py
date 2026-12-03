@@ -55,7 +55,9 @@ every pixel); the Jacobi diagonal is that of the physical ``K``.
 Conventions
 -----------
 * The vertices (pixel corners) are moved; the map is multilinear inside a pixel. Elements with more nodes per pixel
-  (biquadratic) place their further nodes on this map (subparametric elements).
+  (biquadratic) place their further nodes on this map (subparametric elements), unless the positions of all nodes
+  are given (:meth:`AdaptedGrid.regular_node_coordinates` layout): then the elements are isoparametric, e.g. a row of
+  nodes follows a curve with the quadratic edges of the elements, not with chords between the vertices.
 * The macroscopic gradient ``E`` is physical: ``u = E . x + u~`` with a periodic fluctuation ``u~``.
 * The material data stay one value per pixel (or per quadrature point), as on the regular grid.
 * A grid is valid if ``J > 0`` at every quadrature point of every element; :meth:`AdaptedGrid.set_grid_deformation`
@@ -114,6 +116,8 @@ class AdaptedGrid:
         self._work_fields = {}
         self._pixel_index = np.asarray(tensor_operations.to_host(disc.fft.icoords))   # [dim, x, y(, z)], global
         self._node_position = self._node_positions_in_pixel(disc)                     # [dim, n], in pixel units
+        # nodes per pixel and axis: 1 (vertices only), 2 for the biquadratic element (offsets 0 and 1/2)
+        self._subdivisions = np.array([len(np.unique(np.round(self._node_position[axis], 12))) for axis in range(dim)])
 
         self.displacement = disc.get_custom_size_nodal_field('grid_displacement', (dim,))
         self.F_inv = disc.get_custom_size_quad_field('grid_F_inv', (dim, dim))
@@ -139,15 +143,27 @@ class AdaptedGrid:
         h = np.reshape(np.asarray(disc.pixel_size, dtype=float), (dim,) + (1,) * dim)
         return np.indices(disc.nb_of_pixels_global, dtype=float) * h
 
+    def regular_node_coordinates(self):
+        """All nodes of the regular grid as one grid, ``[dim, s Nx, s Ny(, s Nz)]`` with ``s`` the nodes of a pixel
+        per axis (1 for elements with one node per pixel, 2 for the biquadratic element: corner, mid-side and centre
+        nodes at the half pixels). The layout of :meth:`set_grid_deformation` for isoparametric elements."""
+        disc = self.discretization
+        dim = disc.domain_dimension
+        shape = tuple(np.asarray(disc.nb_of_pixels_global) * self._subdivisions)
+        h = np.reshape(np.asarray(disc.pixel_size, dtype=float) / self._subdivisions, (dim,) + (1,) * dim)
+        return np.indices(shape, dtype=float) * h
+
     def set_grid_deformation(self, coordinates, phase=None):
-        """Move the vertices of the grid to ``coordinates`` and compute ``F^-1`` and ``J`` of the new grid.
+        """Move the nodes of the grid to ``coordinates`` and compute ``F^-1`` and ``J`` of the new grid.
 
         Parameters
         ----------
-        coordinates : array ``[dim, Nx, Ny(, Nz)]``
+        coordinates : array ``[dim, Nx, Ny(, Nz)]`` or ``[dim, s Nx, s Ny(, s Nz)]``
             The physical coordinates ``x`` of the vertices: vertex ``(i, j(, k))`` is the lower-left corner of pixel
-            ``(i, j(, k))``, at ``X`` of :meth:`regular_vertex_coordinates` on the regular grid. ``x - X`` must be
-            periodic. The whole grid, the same on every MPI rank.
+            ``(i, j(, k))``, at ``X`` of :meth:`regular_vertex_coordinates` on the regular grid; further nodes of
+            the element (biquadratic) on the multilinear map of the pixel. Or, for an element with further nodes,
+            the coordinates of all nodes in the layout of :meth:`regular_node_coordinates` (isoparametric).
+            ``x - X`` must be periodic. The whole grid, the same on every MPI rank.
         phase : array ``[Nx, Ny(, Nz)]``, optional
             The phase of every pixel on the new grid (e.g. from the adaptation method). ``grid.phase`` is then the
             phase of the local pixels; without it ``grid.phase`` is None.
@@ -167,16 +183,23 @@ class AdaptedGrid:
         disc = self.discretization
         X = self.regular_vertex_coordinates()
         x = np.asarray(tensor_operations.to_host(coordinates), dtype=float)
-        if x.shape != X.shape:
+        all_nodes = self._subdivisions.max() > 1 and x.shape == (len(X),) + tuple(np.asarray(X.shape[1:])
+                                                                                  * self._subdivisions)
+        if x.shape != X.shape and not all_nodes:
             raise ValueError(f'set_grid_deformation: coordinates of shape {x.shape}, the grid needs {X.shape} '
-                             '([dim, Nx, Ny(, Nz)]: one vertex per pixel, its lower-left corner)')
+                             '([dim, Nx, Ny(, Nz)]: one vertex per pixel, its lower-left corner)'
+                             + (f' or {(len(X),) + tuple(np.asarray(X.shape[1:]) * self._subdivisions)} (all nodes)'
+                                if self._subdivisions.max() > 1 else ''))
         if phase is not None:
             phase = np.asarray(tensor_operations.to_host(phase))
             if phase.shape != X.shape[1:]:
                 raise ValueError(f'set_grid_deformation: phase of shape {phase.shape}, the grid needs {X.shape[1:]}')
 
         old_displacement = self.displacement.s.copy()
-        self._set_nodal_displacement(x - X)
+        if all_nodes:
+            self._set_all_nodal_displacement(x - self.regular_node_coordinates())
+        else:
+            self._set_nodal_displacement(x - X)
 
         # F = I + grad_X d at the quadrature points, with the element's own gradient operator
         xp = tensor_operations.get_array_module(self.displacement.s)
@@ -399,6 +422,17 @@ class AdaptedGrid:
                     corner_displacement[corner] = vertex_displacement[(slice(None), *index)]
                 d_n = d_n + weight * corner_displacement[corner]
             self.displacement.s[:, n] = xp.asarray(d_n)
+
+    def _set_all_nodal_displacement(self, node_displacement):
+        """The grid displacement at the nodes of the local pixels from that of all nodes ``[dim, s Nx, s Ny(, s Nz)]``
+        (:meth:`regular_node_coordinates` layout): node ``n`` of pixel ``i`` is the entry ``s (i + t_n)``."""
+        dim = self.discretization.domain_dimension
+        xp = tensor_operations.get_array_module(self.displacement.s)
+        s = np.reshape(self._subdivisions, (dim,) + (1,) * dim)
+        for n in range(self.discretization.nb_nodes_per_pixel):
+            t = np.reshape(self._node_position[:, n], (dim,) + (1,) * dim)
+            index = np.rint(s * (self._pixel_index + t)).astype(int)
+            self.displacement.s[:, n] = xp.asarray(node_displacement[(slice(None), *index)])
 
     @staticmethod
     def _node_positions_in_pixel(discretization):

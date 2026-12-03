@@ -34,10 +34,11 @@ converged state. Check it with check_sensitivity.py (finite differences).
 
 Solvers
 -------
-State problem: Newton's method with preconditioned CG for the Newton steps (inexact: the CG tolerance
-follows the Newton residual), backtracking until all J = det F > 0 and the residual decreases. The
-state of the previous design is the initial guess; if Newton fails from there, the load is applied
-again from u = 0 in increments. Adjoint problem: CG with the tangent of the converged state.
+State problem: minimum of the strain energy by NuMPI's trust-region Newton-CG (Steihaug, preconditioned),
+which follows negative curvature where thin members buckle (a Newton-CG stops there: the tangent is not
+positive definite); a step with some J = det F <= 0 is rejected. The state of the previous design is the
+initial guess; if the trust region fails from there, the load is applied again from u = 0 in increments.
+Adjoint problem: CG with the tangent of the converged (stable) state.
 Preconditioner: Green (reference = linearized solid) or Green-Jacobi (Jacobi scaling of the current
 tangent). Optimizer: bound-constrained L-BFGS from NuMPI (as in the small-strain example).
 
@@ -53,6 +54,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../.
 
 import numpy as np
 from mpi4py import MPI
+
+from NuMPI import Optimization
 
 from muFFTTO import domain
 from muFFTTO import solvers_nonlinear
@@ -91,9 +94,8 @@ eta_in_pixels = 1.0                         # phase-field interface width eta, i
 
 # solvers
 preconditioner_type = 'Green_Jacobi'        # 'Green' or 'Green_Jacobi'
-newton_rtol = 1e-8                          # Newton: |r| <= newton_rtol * |r(u = 0)|
-newton_maxiter = 30
-cg_forcing_max = 1e-1                       # inexact Newton: CG rtol = min(cg_forcing_max, sqrt(|r|/|r0|))
+state_rtol = 1e-8                           # trust region: max |r| <= state_rtol * max |r(u = 0)|
+state_maxiter = 300                         # trust-region iterations
 adjoint_rtol = 1e-8                         # adjoint CG: relative energy error
 cg_delay = 10                               # CG stopping: minimal delay of the energy-error lower bound (PT)
 cg_maxiter = 5000
@@ -199,8 +201,10 @@ scalar_quad = discretization.get_quad_field_scalar(name='scalar_quad')
 scalar_nodal = discretization.get_scalar_field(name='scalar_nodal')
 
 residual = discretization.get_unknown_size_field(name='residual')
-newton_step = discretization.get_unknown_size_field(name='newton_step')
 u_trial = discretization.get_unknown_size_field(name='u_trial')
+energy_density = discretization.get_quad_field_scalar(name='energy_density')
+vector_in = discretization.get_unknown_size_field(name='vector_in')        # flat arrays <-> fields (trust region)
+vector_out = discretization.get_unknown_size_field(name='vector_out')
 adjoint_rhs = discretization.get_unknown_size_field(name='adjoint_rhs')
 jacobi_work = discretization.get_unknown_size_field(name='jacobi_work')
 sensitivity = discretization.get_scalar_field(name='sensitivity')
@@ -238,11 +242,12 @@ def apply_tangent(x, Ax):
                                               output_field_inxyz=Ax, formulation='finite_strain')
 
 
-def update_tangent():
-    """A = dP/dF at the current F (and the Jacobi scaling of the new tangent)."""
+def update_tangent(scaling=True):
+    """A = dP/dF at the current F, and the Jacobi scaling of the new tangent (scaling=False: keep the scaling, so
+    that the preconditioner stays the same within a trust-region solve)."""
     global jacobi_diagonal
     material.get_algorithmic_tangent(F_field, A_field)
-    if preconditioner_type == 'Green_Jacobi':
+    if scaling and preconditioner_type == 'Green_Jacobi':
         jacobi_diagonal = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=A_field,
                                                                          formulation='finite_strain')
 
@@ -288,59 +293,85 @@ def compute_residual(u, load_fraction):
     return global_norm(residual)
 
 
-def newton(u, load_fraction, reference_norm):
-    """Newton's method for r(u) = 0 at load fraction t, starting from u (updated in place).
-    Returns (converged, Newton iterations, CG iterations)."""
-    norm = compute_residual(u, load_fraction)
-    nb_cg = 0
-    for iteration in range(newton_maxiter):
-        if not np.isfinite(norm):
-            return False, iteration, nb_cg
-        if norm <= newton_rtol * reference_norm:
-            return True, iteration, nb_cg
-        # Newton step: K_T du = -r, solved inexactly (tolerance follows the residual)
-        update_tangent()
-        residual.s[...] *= -1.0
-        newton_step.s[...] = 0.0
-        nb_cg += solve_cg(residual, newton_step, rtol=min(cg_forcing_max, np.sqrt(norm / reference_norm)))
-        # backtracking: all det F > 0 and a smaller residual
-        step = 1.0
-        while step > 1e-4:
-            u_trial.s[...] = u.s + step * newton_step.s
-            trial_norm = compute_residual(u_trial, load_fraction)
-            if trial_norm < norm:
-                break
-            step *= 0.5
-        else:
-            compute_residual(u, load_fraction)   # restore P and the residual of u
-            return False, iteration + 1, nb_cg
-        u.s[...] = u_trial.s
-        norm = trial_norm
-    return norm <= newton_rtol * reference_norm, newton_maxiter, nb_cg
+def strain_energy(u_flat, load_fraction):
+    """The strain energy int W(F) dx at (u, t) and its gradient, the residual D^T W P (flat, rank-local);
+    inf where some det F <= 0 (the trust region rejects the step)."""
+    vector_in.s[...] = u_flat.reshape(vector_in.s.shape)
+    tangent_state[0] = None                                 # F changes: A no longer belongs to the current x
+    if set_deformation_gradient(vector_in, load_fraction) <= 0.0:
+        return np.inf, np.zeros_like(u_flat)
+    material.get_energy_density(F_field, energy_density)
+    energy = discretization.mpi_reduction.sum(np.einsum('q...,q->...', energy_density.s[0, 0], quad_weights).sum())
+    material.get_stress(F_field, P_field)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=P_field,
+                                                             div_u_fnxyz=residual, apply_weights=True)
+    return float(energy), residual.s.ravel().copy()
+
+
+tangent_state = [None]                                      # the u of the tangent in A_field
+
+
+def tangent_product(u_flat, v_flat, load_fraction):
+    """K_T(u) v; the tangent is computed again when u is not the state it belongs to (after a rejected step the
+    fields hold the trial state)."""
+    if tangent_state[0] is None or not np.array_equal(tangent_state[0], u_flat):
+        vector_in.s[...] = u_flat.reshape(vector_in.s.shape)
+        set_deformation_gradient(vector_in, load_fraction)
+        update_tangent(scaling=False)
+        tangent_state[0] = u_flat.copy()
+    vector_in.s[...] = v_flat.reshape(vector_in.s.shape)
+    apply_tangent(vector_in, vector_out)
+    return vector_out.s.ravel().copy()
+
+
+def preconditioner_product(r_flat, load_fraction):
+    """M^-1 r: Green, or Green-Jacobi with the scaling of the tangent at the start of the solve (fixed within it)."""
+    vector_in.s[...] = r_flat.reshape(vector_in.s.shape)
+    apply_preconditioner(vector_in, vector_out)
+    return vector_out.s.ravel().copy()
+
+
+def trust_region(u, load_fraction, reference):
+    """Minimum of the strain energy at load fraction t from u (updated in place if successful), by NuMPI's
+    trust-region Newton-CG. reference = (max |r(u = 0)| at the full load, its energy scale).
+    Returns (converged, trust-region iterations, Hessian products)."""
+    max_residual, energy_scale = reference
+    if set_deformation_gradient(u, load_fraction) <= 0.0:
+        return False, 0, 0
+    update_tangent()                                        # the tangent at the start, and the Jacobi scaling
+    tangent_state[0] = u.s.ravel().copy()
+    radius = np.sqrt(energy_scale)                          # the preconditioner norm of a step ~ sqrt(energy)
+    result = Optimization.tr_newton_bounded(strain_energy, u.s.ravel().copy(), tangent_product, args=(load_fraction,),
+                                            precond=preconditioner_product, gtol=state_rtol * max_residual,
+                                            maxiter=state_maxiter, delta0=radius, delta_max=100 * radius, comm=comm)
+    if result.success:
+        u.s[...] = result.x.reshape(u.s.shape)
+    return result.success, result.nit, result.nb_hessp
 
 
 def solve_state(load_case):
     """Equilibrium for load case l: F, P (and the tangent A) of the converged state are left in the fields.
-    Returns (Newton iterations, CG iterations, number of load increments)."""
+    Returns (trust-region iterations, Hessian products, number of load increments)."""
     u = displacements[load_case]
     discretization.get_macro_gradient_field_mugrid(macro_gradient_ij=macro_gradients[load_case],
                                                    macro_gradient_field_ijqxyz=macro_gradient_field)
-    # scale of the residual: |r| of the affine deformation (u = 0) at the full load
+    # scale of the residual and of the energy: those of the affine deformation (u = 0) at the full load
     u_trial.s[...] = 0.0
-    reference_norm = compute_residual(u_trial, 1.0)
+    energy_0, residual_0 = strain_energy(u_trial.s.ravel(), 1.0)
+    reference = (discretization.mpi_reduction.max(np.abs(residual_0).max(initial=0.0)), max(energy_0, 1e-300))
 
     # 1. from the state of the previous design (usually close)
-    converged, nb_newton, nb_cg = newton(u, 1.0, reference_norm)
+    converged, nb_iterations, nb_products = trust_region(u, 1.0, reference)
     nb_increments = 1
     if not converged:
-        # 2. fallback: apply the load again from u = 0 in increments (halved when Newton fails)
+        # 2. fallback: apply the load again from u = 0 in increments (halved when the trust region fails)
         u.s[...] = 0.0
         load_fraction, increment = 0.0, 0.25
         while load_fraction < 1.0 - 1e-12:
             target = min(1.0, load_fraction + increment)
             u_trial.s[...] = u.s
-            ok, it, cg = newton(u_trial, target, reference_norm)
-            nb_newton, nb_cg = nb_newton + it, nb_cg + cg
+            ok, it, products = trust_region(u_trial, target, reference)
+            nb_iterations, nb_products = nb_iterations + it, nb_products + products
             if ok:
                 u.s[...] = u_trial.s
                 load_fraction, nb_increments = target, nb_increments + 1
@@ -348,9 +379,9 @@ def solve_state(load_case):
                 increment *= 0.5
                 if increment < min_load_fraction:
                     raise RuntimeError(f'load case {load_case}: no equilibrium found (load fraction {load_fraction})')
-        compute_residual(u, 1.0)
+    compute_residual(u, 1.0)                # F and P of the converged state
     update_tangent()                        # tangent of the converged state (adjoint problem)
-    return nb_newton, nb_cg, nb_increments
+    return nb_iterations, nb_products, nb_increments
 
 
 # ============================================================================
@@ -419,7 +450,7 @@ def objective(rho_flat):
     for key, value in [('objective', f), ('mismatch', f_mismatch), ('phase_field', f_phase), ('newton', nb_newton),
                        ('cg_state', nb_cg_state), ('cg_adjoint', nb_cg_adjoint), ('homogenized_stresses', stresses)]:
         log[key].append(value)
-    root_print(f'  F {f:.6e}  (mismatch {f_mismatch:.3e}, phase field {f_phase:.3e})  Newton {nb_newton:3d}  '
+    root_print(f'  F {f:.6e}  (mismatch {f_mismatch:.3e}, phase field {f_phase:.3e})  TR its {nb_newton:3d}  '
                f'CG state {nb_cg_state:5d}  CG adjoint {nb_cg_adjoint:5d}')
     return f, sensitivity.s.reshape(-1).copy()
 
@@ -434,10 +465,13 @@ def response_curve(load_case, fractions):
     u = discretization.get_unknown_size_field(name='u_curve')
     u.s[...] = 0.0
     u_trial.s[...] = 0.0
-    reference_norm = compute_residual(u_trial, max(fractions))
+    energy_0, residual_0 = strain_energy(u_trial.s.ravel(), max(fractions))
+    reference = (discretization.mpi_reduction.max(np.abs(residual_0).max(initial=0.0)), max(energy_0, 1e-300))
     stresses = []
     for t in fractions:
-        converged = newton(u, t, reference_norm)[0]
+        converged = trust_region(u, t, reference)[0]
+        if converged:
+            compute_residual(u, t)                          # P of the converged state
         stresses.append(cell_average(P_field) if converged else np.full((dim, dim), np.nan))
     return np.array(stresses)
 
@@ -492,7 +526,7 @@ if __name__ == '__main__':
                   'weight': weight, 'double_well_depth': double_well_depth, 'strain_magnitude': strain_magnitude,
                   'macro_gradients': macro_gradients, 'target_stresses': target_stresses,
                   'lam_target': lam_target, 'mu_target': mu_target, 'preconditioner_type': preconditioner_type,
-                  'newton_rtol': newton_rtol, 'adjoint_rtol': adjoint_rtol, 'random_seed': random_seed}
+                  'state_rtol': state_rtol, 'adjoint_rtol': adjoint_rtol, 'random_seed': random_seed}
     root_print(f'output {folder}')
 
     # initial design: the smooth pattern of the small-strain example plus noise (independent of the ranks)
