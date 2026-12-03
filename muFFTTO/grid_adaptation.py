@@ -11,9 +11,18 @@ preconditioner on the regular grid ``X`` and pulls its operators back with
 needs ``J_g > 0`` at the (2 x 2 Gauss) quadrature points only, so elements may
 degenerate towards triangles (three nodes on one line).
 
-Usage::
+Usage with a discretization (``grid='adapted'``, see :mod:`muFFTTO.grids`): every
+method gives the vertex coordinates ``x`` and the phase of every pixel, and the
+grid of the discretization is moved to them::
 
-    from muFFTTO import grid_adaptation
+    from muFFTTO import domain, grid_adaptation
+    disc = domain.Discretization(cell, nb_of_pixels_global=(64, 64),
+                                 element_type='bilinear_rectangle', grid='adapted')
+    x, phase = grid_adaptation.zecevic(disc, geometry='sinusoidal_ligaments')
+    disc.grid.set_grid_deformation(x, phase=phase)
+
+On its own, on the unit cell::
+
     d_g, phase, info = grid_adaptation.adapt_grid((64, 64), 'sinusoidal_ligaments', method='zecevic')
 
 ``geometry`` is a name from :func:`muFFTTO.geometry.available` (with
@@ -70,7 +79,7 @@ from scipy import ndimage
 
 from muFFTTO import geometry as geometry_library
 
-__all__ = ['adapt_grid', 'project_nodes_to_interface', 'grid_quality', 'plot_grid', 'METHODS']
+__all__ = ['zecevic', 'snap', 'adapt_grid', 'project_nodes_to_interface', 'grid_quality', 'plot_grid', 'METHODS']
 
 GAUSS = 0.5 - 0.5 / np.sqrt(3.0)          # 2-point Gauss abscissae in [0, 1]: GAUSS, 1 - GAUSS
 
@@ -525,6 +534,40 @@ def adapt_grid(nb_pixels, geometry, method='zecevic', geometry_parameters=None, 
                                                    f'{key} {value}' for key, value in info.items()
                                                    if key not in ('corners', 'method')))
     return d_g, phase, info
+
+
+# ---------------------------------------------------------------------------
+# The methods for a discretization: vertex coordinates for grid.set_grid_deformation
+# ---------------------------------------------------------------------------
+def zecevic(discretization, geometry, geometry_parameters=None, **options):
+    """Interface-fitted grid of Zecevic et al. (see the module docstring) for ``discretization``.
+
+    Returns the vertex coordinates ``x [2, Nx, Ny]`` and the phase ``[Nx, Ny]`` (0 / 1) of every pixel, the
+    input of ``discretization.grid.set_grid_deformation(x, phase=phase)``. ``geometry`` (on the unit cell, stretched
+    to the cell of the discretization), ``geometry_parameters`` and ``options`` as in :func:`adapt_grid`, e.g.
+    ``min_jacobian``, ``verbose``. Computed on MPI rank 0 and broadcast, so every rank gets the same grid.
+    """
+    return _vertex_coordinates(discretization, geometry, 'zecevic', geometry_parameters, options)
+
+
+def snap(discretization, geometry, geometry_parameters=None, **options):
+    """Nodes snapped onto the interface (see the module docstring) for ``discretization``; returns ``x, phase``
+    as :func:`zecevic`."""
+    return _vertex_coordinates(discretization, geometry, 'snap', geometry_parameters, options)
+
+
+def _vertex_coordinates(discretization, geometry, method, geometry_parameters, options):
+    if discretization.domain_dimension != 2:
+        raise NotImplementedError(f'grid_adaptation.{method}: 2D only')
+    result = None
+    if discretization.communicator.rank == 0:          # the adaptation is serial: run it once and broadcast it
+        nb_pixels = discretization.nb_of_pixels_global
+        d_g, phase, _ = adapt_grid(nb_pixels, geometry, method=method, geometry_parameters=geometry_parameters,
+                                   **options)
+        X = np.indices(nb_pixels) / np.reshape(nb_pixels, (2, 1, 1))           # vertices of the unit cell
+        L = np.reshape(np.asarray(discretization.domain_size, dtype=float), (2, 1, 1))
+        result = ((X + d_g) * L, phase)                 # the unit cell stretched to the cell
+    return discretization.communicator.bcast(result, root=0)
 
 
 def grid_quality(d_g, phase, geometry, geometry_parameters=None, interface=None, samples=8):

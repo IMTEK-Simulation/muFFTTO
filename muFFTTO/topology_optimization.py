@@ -881,21 +881,14 @@ def partial_derivative_of_gradient_of_phase_field_potential(discretization,
     phase_field_grad_1jqxyz = discretization.get_gradient_of_scalar_field(
         name='temporary_partial_derivative_of_gradient_of_phase_field_potential')
 
-    discretization.fft.communicate_ghosts(phase_field_1nxyz)
-
-    # D rho : nodal -> quadrature-point gradient [1, d, q, x, y(, z)]
-    discretization.gradient_op.apply(nodal_field=phase_field_1nxyz,
-                                 quadrature_point_field=phase_field_grad_1jqxyz)
-
-    weights = discretization.quadrature_weights
-
-    # ghosts of the quadrature field are needed by the transposed stencil
-    discretization.fft.communicate_ghosts(phase_field_grad_1jqxyz)
+    # D rho : nodal -> quadrature-point gradient [1, d, q, x, y(, z)] (physical gradient on adapted grids)
+    discretization.apply_gradient_operator_mugrid(u_inxyz=phase_field_1nxyz,
+                                                  grad_u_ijqxyz=phase_field_grad_1jqxyz)
 
     # D^T W (D rho) : weighted transposed gradient back to the nodes
-    discretization.gradient_op.transpose(quadrature_point_field=phase_field_grad_1jqxyz,
-                                     nodal_field=output_1nxyz,
-                                     weights=weights)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=phase_field_grad_1jqxyz,
+                                                             div_u_fnxyz=output_1nxyz,
+                                                             apply_weights=True)
 
     # phase_field_gradient = discretization.apply_gradient_operator(phase_field_1nxyz)
     # phase_field_gradient = discretization.apply_quadrature_weights_on_gradient_field(phase_field_gradient)
@@ -1104,16 +1097,12 @@ def adjoint_potential(discretization,
     # -- -- -- -- -- -- -- -- -- -- --
     # apply quadrature weights
 
-    weights = discretization.quadrature_weights
-    # apply B^transposed via the convolution operator
-    # stress_field_ijqxyz.s[...] = discretization.apply_quadrature_weights_on_gradient_field(stress_field_ijqxyz.s)
+    # B^T W sigma (the weak divergence; on adapted grids with the physical gradient and weights)
     force_field_inxyz = discretization.get_displacement_sized_field(
         name='force_field_inxyz_in_adjoint_potential_temporary')
-    discretization.fft.communicate_ghosts(stress_field_ijqxyz)
-
-    discretization.gradient_op.transpose(quadrature_point_field=stress_field_ijqxyz,
-                                     nodal_field=force_field_inxyz,
-                                     weights=weights)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=stress_field_ijqxyz,
+                                                             div_u_fnxyz=force_field_inxyz,
+                                                             apply_weights=True)
 
     # pointwise dot product lambda_i * f_i (summed over components i), local to this rank
     adjoint_potential_field = np.einsum('i...,i...->...', adjoint_field_inxyz.s, force_field_inxyz.s)

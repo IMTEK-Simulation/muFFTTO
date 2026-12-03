@@ -150,16 +150,12 @@ def adjoint_potential(discretization,
     # -- -- -- -- -- -- -- -- -- -- --
     # apply quadrature weights
 
-    weights = discretization.quadrature_weights
-    # apply B^transposed via the convolution operator "div (flux)"
+    # B^T W q, "div (flux)" (on adapted grids with the physical gradient and weights)
     force_field_inxyz = discretization.get_scalar_field(
         name='temporary_field_inxyz_in_adjoint_potential_temporary')
-    # B^T reads the flux of neighbouring pixels -> refresh its ghost layers
-    discretization.fft.communicate_ghosts(flux_field_ijqxyz)
-
-    discretization.gradient_op.transpose(quadrature_point_field=flux_field_ijqxyz,
-                                     nodal_field=force_field_inxyz,
-                                     weights=weights)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=flux_field_ijqxyz,
+                                                             div_u_fnxyz=force_field_inxyz,
+                                                             apply_weights=True)
 
     # pointwise product lambda_un * f_un summed over the component axis u and
     # nodal axis n (here 'i' plays the role of n) -> field over (x, y[, z])

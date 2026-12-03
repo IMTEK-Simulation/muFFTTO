@@ -18,13 +18,18 @@ This module is the core of muFFTTO. It defines
   building blocks of the FFT-accelerated FEM homogenization solver:
 
   - gradient ``B u`` and divergence ``B^T w sigma`` operators,
-  - action of the system matrix ``K u = B^T w C B u`` (also on deformed
-    grids and with an explicit, possibly nonlinear, constitutive law),
+  - action of the system matrix ``K u = B^T w C B u`` (also with an
+    explicit, possibly nonlinear, constitutive law),
   - right-hand side ``f = -B^T w C E`` for a prescribed macroscopic
     gradient ``E``,
   - homogenized (volume averaged) stress/flux and energy,
   - Green (reference-material, Fourier-diagonal) and Jacobi preconditioners,
   - factory helpers that allocate correctly shaped muGrid fields.
+
+  The grid is regular (default) or adapted (:mod:`muFFTTO.grids`). An
+  adapted grid moves the nodes, ``x = X + d(X)``; the gradient operator, its
+  transpose and the quadrature weights then pull the physical operators back
+  to the regular grid, so all the operators above work on both.
 * A few free functions for integrating quadrature-point fields and a table of
   Gauss quadrature rules for triangles.
 
@@ -51,6 +56,7 @@ The quadrature weights ``self.quadrature_weights`` are *physical* weights
 (they already contain the pixel area/volume), so
 ``sum_{q, pixels} w_q f_q`` approximates ``\\int_\\Omega f dx``.
 """
+import contextlib
 import warnings
 
 import numpy as np
@@ -62,7 +68,7 @@ import muGrid
 from muGrid import GenericLinearOperator  # ConvolutionOperator
 from muGrid import Field
 
-from muFFTTO import discretization_library, tensor_operations
+from muFFTTO import discretization_library, grids, tensor_operations
 
 
 # ScaledMaterial lives in material_data (no import cycle with material_models); also muFFTTO.domain.ScaledMaterial
@@ -241,7 +247,8 @@ class Discretization:
                  communicator=muGrid.Communicator(MPI.COMM_WORLD),
                  device='cpu',
                  low_memory=False,
-                 hourglass_eps=None):
+                 hourglass_eps=None,
+                 grid='regular'):
         """Initialize discretization.
 
         Parameters
@@ -277,6 +284,12 @@ class Discretization:
             Only for ``element_type='trilinear_hexahedron_1Q_hg'`` (one-point hexahedron with Flanagan-Belytschko
             hourglass control, see :mod:`muFFTTO.hourglass_control`): strength of the control as a fraction of the
             hourglass stiffness of the fully integrated element (default 0.3).
+        grid : str, optional
+            Where the nodes are in physical space (:mod:`muFFTTO.grids`), ``self.grid``. ``'regular'`` (default):
+            the regular grid. ``'adapted'``: a grid whose nodes can be moved; it starts as the regular grid, and
+            ``self.grid.set_grid_deformation(x)`` moves its vertices to ``x`` (from any adaptation method, e.g.
+            :func:`muFFTTO.grid_adaptation.zecevic`), as often as needed. The operators (system matrix,
+            right-hand side, stresses, energies) then act on the physical grid.
 
         Raises
         ------
@@ -446,6 +459,31 @@ class Discretization:
             from .hourglass_control import HourglassControl
             self.hourglass_control = HourglassControl(self, eps=hourglass_eps)
 
+        # The grid: where the nodes are in physical space (muFFTTO.grids). The regular grid needs nothing; an
+        # adapted grid stores F^-1 and J = det F at the quadrature points, which the gradient operator, its
+        # transpose and the quadrature weights apply. It starts as the regular grid; grid.set_grid_deformation(x)
+        # moves its vertices.
+        self.grid = grids.RegularGrid()
+        if grid == 'adapted':
+            self.grid = grids.AdaptedGrid(self)
+        elif grid != 'regular':
+            raise ValueError(f"Unknown grid {grid!r}: choose 'regular' or 'adapted'")
+
+    @contextlib.contextmanager
+    def regular_grid(self):
+        """Inside this ``with`` block the operators act on the regular grid, also if the discretization has an
+        adapted one. Used for the reference operator of the Green preconditioner, which must be the same in every
+        pixel::
+
+            with discretization.regular_grid():
+                discretization.apply_system_matrix_mugrid(C_ref, u, K_ref_u)    # K_ref = B^T W C_ref B
+        """
+        grid, self.grid = self.grid, grids.RegularGrid()
+        try:
+            yield
+        finally:
+            self.grid = grid
+
     def get_nodal_points_coordinates(self):
         """Calculate spatial coordinates of nodal points scaled to domain size.
 
@@ -458,6 +496,8 @@ class Discretization:
 
         Notes
         -----
+        On an adapted grid (:mod:`muFFTTO.grids`) these are the physical
+        coordinates ``x = X + d`` of the moved nodes.
         The first node of every pixel is its lower-left(-front) corner. For
         sheared pixels (non-diagonal ``jacobian_of_pixel``) the coordinates
         are mapped with the column-normalised Jacobian, see below.
@@ -530,6 +570,10 @@ class Discretization:
             warnings.warn(
                 "get_nodal_points_coordinates does not support more than one nodal point"
             )
+
+        if self.grid.is_adapted:
+            # adapted grid: the physical position of the moved nodes, x = X + d
+            nodal_points_coordinates_inxyz.s[...] += self.grid.displacement.s
 
         return nodal_points_coordinates_inxyz
 
@@ -641,7 +685,8 @@ class Discretization:
         upper bound ``domain_size + 0.9*offset`` only guards ``np.arange``
         against floating-point overshoot. The grid is the *global* one, so
         this assumes a single MPI rank (shapes would not match the local
-        field otherwise).
+        field otherwise). On an adapted grid (:mod:`muFFTTO.grids`) the
+        quadrature points move with the grid: ``x_q = X_q + (N d)_q``.
         """
         dim = self.domain_dimension
         # creates a field with coordinates of all quadrature points
@@ -658,6 +703,12 @@ class Discretization:
                   for d in
                   range(0, self.domain_dimension)],
                 indexing='ij')
+
+        if self.grid.is_adapted:
+            # adapted grid: x_q = X_q + (N d)_q, the grid displacement interpolated to the quadrature points
+            displacement_iqxyz = self.get_custom_size_quad_field('grid_displacement_at_quad_points', (dim, 1))
+            self.apply_N_operator_mugrid(self.grid.displacement, displacement_iqxyz)
+            quad_points_coordinates_iqxyz.s[...] += displacement_iqxyz.s[:, 0]
         return quad_points_coordinates_iqxyz
 
     def roll(self, fft, u_inxyz, shift, axis):
@@ -731,6 +782,8 @@ class Discretization:
         ``B_grad_at_pixel_dqnijk`` gathers nodal values of the pixel itself
         and of its neighbours (offsets ``ijk``), hence the ghost layers of
         ``u_inxyz`` are refreshed first (MPI halo exchange; collective).
+        On an adapted grid (:mod:`muFFTTO.grids`) the result is the physical
+        gradient ``grad_x u = (B u) . F^-1``.
         """
 
         if self.nb_nodes_per_pixel > 1:
@@ -743,6 +796,10 @@ class Discretization:
         self.fft.communicate_ghosts(field=u_inxyz)
         self.gradient_op.apply(nodal_field=u_inxyz,
                                quadrature_point_field=grad_u_ijqxyz)
+
+        if self.grid.is_adapted:
+            # adapted grid: the physical gradient  grad_x u = grad_X u . F^-1
+            self.grid.apply_F_inv(grad_u_ijqxyz)
 
     def apply_gradient_operator_symmetrized_mugrid(self, u_inxyz, grad_u_ijqxyz):
         """Compute symmetrized gradient (strain) of vector field u.
@@ -805,6 +862,11 @@ class Discretization:
         transpose ``B^T sigma``. Contributions scattered by the stencil to
         neighbouring pixels are accumulated by muGrid; the ghost layers are
         refreshed before and after (collective MPI communication).
+
+        On an adapted grid (:mod:`muFFTTO.grids`) this is the transpose of the
+        physical gradient with the physical weights,
+        ``B_x^T W_x sigma = B^T W [J sigma . F^-T]`` (without weights
+        ``B^T [sigma . F^-T]``); ``gradient_field_ijqxyz`` is not changed.
         """
         # if the input is ndArray, create muGrid field out of it
 
@@ -819,6 +881,12 @@ class Discretization:
             weights = self.quadrature_weights
         else:
             weights = np.ones(self.quadrature_weights.shape)
+
+        if self.grid.is_adapted:
+            # adapted grid:  B_x^T W_x sigma = B^T W [J sigma . F^-T]   (W_x = W J, B_x = B . F^-1)
+            gradient_field_ijqxyz = self.grid.apply_F_inv_transposed(gradient_field_ijqxyz)   # a work field
+            if apply_weights:
+                gradient_field_ijqxyz.s[...] *= self.grid.J.s
 
         #   convolution operator
         self.fft.communicate_ghosts(field=gradient_field_ijqxyz)
@@ -853,6 +921,8 @@ class Discretization:
         Hessian of standard linear elements vanishes inside an element;
         the result depends entirely on the stencil provided by the element.
         """
+        if self.grid.is_adapted:
+            raise NotImplementedError('Hessian operators are not implemented on adapted grids yet')
         if self.nb_nodes_per_pixel > 1:
             warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
@@ -899,6 +969,8 @@ class Discretization:
         ``H_ijk = d^2 u_i / dx_j dx_k``, computed via the flattened
         ``[d, d*d, q, ...]`` scratch field ``'Hessian_u_flat'``.
         """
+        if self.grid.is_adapted:
+            raise NotImplementedError('Hessian operators are not implemented on adapted grids yet')
         # if self.nb_nodes_per_pixel > 1:
         #     warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
@@ -949,6 +1021,8 @@ class Discretization:
         :meth:`apply_hessian_operator_to_scalar_field_mugrid`, used e.g. in
         gradients of objectives that depend on second derivatives.
         """
+        if self.grid.is_adapted:
+            raise NotImplementedError('Hessian operators are not implemented on adapted grids yet')
         if self.nb_nodes_per_pixel > 1:
             warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
@@ -1005,6 +1079,8 @@ class Discretization:
         :meth:`apply_hessian_operator_transposed_to_scalar_field_mugrid`:
         ``f_i^n = sum_q w_q d^2N^n/dx_j dx_k (x_q) h_ijk(x_q)``.
         """
+        if self.grid.is_adapted:
+            raise NotImplementedError('Hessian operators are not implemented on adapted grids yet')
         if isinstance(nodal_field_inxyz, np.ndarray):
             raise TypeError("apply_hessian_operator_mugrid does not support ndarray")
 
@@ -1131,7 +1207,8 @@ class Discretization:
         ``f_i^n = sum_q w_q N^n(x_q) g_i(x_q)`` = ``N^T W g`` -- the adjoint of
         :meth:`apply_N_operator_mugrid`. Used e.g. to pull sensitivities
         computed at quadrature points back to nodal design variables
-        (chain rule through the interpolation).
+        (chain rule through the interpolation). On an adapted grid
+        (:mod:`muFFTTO.grids`) the weights are the physical ones, ``W J``.
         """
 
         if isinstance(quad_field_ijqxyz, np.ndarray):
@@ -1143,6 +1220,9 @@ class Discretization:
         # get quadrature weights
         if apply_weights:
             weights = self.quadrature_weights
+            if self.grid.is_adapted:
+                # adapted grid: the physical weights W_x = W J
+                quad_field_ijqxyz = self.grid.multiply_by_J(quad_field_ijqxyz)   # a work field
         else:
             weights = np.ones(self.quadrature_weights.shape)
 
@@ -1260,6 +1340,9 @@ class Discretization:
         as implemented, the macroscopic gradient ``E`` is also multiplied by
         ``F^{-1}`` and no symmetrisation is applied.
         """
+        if self.grid.is_adapted:   # the operators of this discretization include its grid already
+            raise NotImplementedError('get_rhs_mugrid_deformed_grid: use get_rhs_mugrid '
+                                      'on a discretization with an adapted grid')
 
         # aliasing
         det_F = det_of_deformation_gradient
@@ -1598,6 +1681,9 @@ class Discretization:
             MPI-reduced. Note: divided by ``cell.domain_volume`` (the
             reference cell volume).
         '''
+        if self.grid.is_adapted:   # the operators of this discretization include its grid already
+            raise NotImplementedError('get_homogenized_stress_mugrid_deformed_grid: use get_homogenized_stress_mugrid '
+                                      'on a discretization with an adapted grid')
         self.assert_material_symmetry(material_data_field_ijklqxyz,
                                       minor=np.all(formulation == 'small_strain'),
                                       name='material data in get_homogenized_stress_mugrid_deformed_grid')
@@ -1774,6 +1860,8 @@ class Discretization:
             elasticity variant, which uses ``.s``). Input must be a muGrid
             field.
         """
+        if self.grid.is_adapted:
+            raise NotImplementedError('apply_quadrature_weights_conductivity is not implemented on adapted grids')
         weighted_material_data_ijqxyz = np.einsum('ijq...,q->ijq...', material_data_ijqxyz.sg, self.quadrature_weights)
         return weighted_material_data_ijqxyz
 
@@ -1798,6 +1886,9 @@ class Discretization:
         else:
             weighted_material_data_ijklqxyz = np.einsum('ijklq...,q->ijklq...', material_data_ijklqxyz.s,
                                                         self.quadrature_weights)
+        if self.grid.is_adapted:
+            # adapted grid: the physical weights W_x = W J
+            weighted_material_data_ijklqxyz = weighted_material_data_ijklqxyz * self.grid.J.s
 
         return weighted_material_data_ijklqxyz
 
@@ -1815,6 +1906,9 @@ class Discretization:
         """
         # apply quadrature weights without material data
         grad_field = np.einsum('ijq...,q->ijq...', grad_field, self.quadrature_weights)
+        if self.grid.is_adapted:
+            # adapted grid: the physical weights W_x = W J
+            grad_field = grad_field * self.grid.J.s
 
         return grad_field
 
@@ -1824,8 +1918,9 @@ class Discretization:
         Parameters
         ----------
         grad_field : muGrid Field [i, j, q, x, y, z]
-            Overwritten with ``w_q * grad_field``. Summing the result over
-            ``q`` and pixels yields the integral over the cell.
+            Overwritten with ``w_q * grad_field`` (on an adapted grid with the
+            physical weights ``w_q J``). Summing the result over ``q`` and
+            pixels yields the integral over the cell.
 
         Returns
         -------
@@ -1837,6 +1932,9 @@ class Discretization:
         weights = np.asarray(tensor_operations.to_host(self.quadrature_weights)).ravel()
         # in place and broadcast over [i, j, q, x, y(, z)]: one kernel, no temporary
         grad_field.s[...] *= xp.asarray(weights).reshape((1, 1, -1) + (1,) * self.domain_dimension)
+        if self.grid.is_adapted:
+            # adapted grid: the physical weights W_x = W J
+            grad_field.s[...] *= self.grid.J.s
 
     def sum_over_quad_points_and_pixels(self, data_qxyz):
         """Sum over quadrature points and pixels of the whole cell (all MPI ranks).
@@ -2202,6 +2300,10 @@ class Discretization:
         gives the preconditioner ``M^{-1} = F^{-1} [K_ref_hat]^{-1} F``,
         applied by :meth:`apply_preconditioner_mugrid`.
 
+        On an adapted grid (:mod:`muFFTTO.grids`) ``K_ref`` is the operator of
+        the regular grid (:meth:`regular_grid`): only that one is the same in
+        every pixel.
+
         The zero-frequency block ``k = 0`` is singular (rigid body
         translations / constant temperature are in the null space of a
         periodic problem). For one node per pixel it is left as is (not
@@ -2244,16 +2346,17 @@ class Discretization:
                 if np.any(np.all(self.fft.icoords == 0, axis=0)):
                     # set 1 --- the unit impulse --- to a proper positions
                     unit_impulse_inxyz.s[impulse_position + (0,) * (unit_impulse_inxyz.s.ndim - 2)] = 1
-                if operator is None:
-                    self.apply_system_matrix_mugrid(
-                        material_data_field=reference_material_data_ijkl,
-                        input_field_inxyz=unit_impulse_inxyz,
-                        output_field_inxyz=unit_impulse_response_inxyz,
-                        formulation=formulation)
-                else:
-                    operator(
-                        input_field_inxyz=unit_impulse_inxyz,
-                        output_field_inxyz=unit_impulse_response_inxyz)
+                with self.regular_grid():   # K_ref of the regular grid (the same in every pixel), also on adapted grids
+                    if operator is None:
+                        self.apply_system_matrix_mugrid(
+                            material_data_field=reference_material_data_ijkl,
+                            input_field_inxyz=unit_impulse_inxyz,
+                            output_field_inxyz=unit_impulse_response_inxyz,
+                            formulation=formulation)
+                    else:
+                        operator(
+                            input_field_inxyz=unit_impulse_inxyz,
+                            output_field_inxyz=unit_impulse_response_inxyz)
 
                 self.fft.communicate_ghosts(unit_impulse_response_inxyz)
                 # print(f"unit_impulse_response_inxyz {unit_impulse_response_inxyz.s[...]}")
@@ -2319,16 +2422,17 @@ class Discretization:
                     #     f"impulse_position + (0,) * (unit_impulse_inxyz.s.ndim - 2){impulse_position + (0,) * (unit_impulse_inxyz.s.ndim - 2)}")
 
                 unit_impulse_response_inxyz.sg.fill(0)
-                if operator is None:
-                    self.apply_system_matrix_mugrid(
-                        material_data_field=reference_material_data_ijkl,
-                        input_field_inxyz=unit_impulse_inxyz,
-                        output_field_inxyz=unit_impulse_response_inxyz,
-                        formulation=formulation)
-                else:
-                    operator(
-                        input_field_inxyz=unit_impulse_inxyz,
-                        output_field_inxyz=unit_impulse_response_inxyz)
+                with self.regular_grid():   # K_ref of the regular grid (the same in every pixel), also on adapted grids
+                    if operator is None:
+                        self.apply_system_matrix_mugrid(
+                            material_data_field=reference_material_data_ijkl,
+                            input_field_inxyz=unit_impulse_inxyz,
+                            output_field_inxyz=unit_impulse_response_inxyz,
+                            formulation=formulation)
+                    else:
+                        operator(
+                            input_field_inxyz=unit_impulse_inxyz,
+                            output_field_inxyz=unit_impulse_response_inxyz)
 
                 self.fft.communicate_ghosts(unit_impulse_response_inxyz)
                 # print(f"unit_impulse_response_inxyz {unit_impulse_response_inxyz.s[...]}")
@@ -2663,6 +2767,9 @@ class Discretization:
         varying "material" -- this is what enables FFT preconditioning on
         deformed (e.g. boundary-fitted) grids.
         '''
+        if self.grid.is_adapted:   # the operators of this discretization include its grid already
+            raise NotImplementedError('apply_system_matrix_mugrid_deformed_grid: use apply_system_matrix_mugrid '
+                                      'on a discretization with an adapted grid')
         # aliasing
         det_F = det_of_deformation_gradient
         inv_F = inv_of_deformation_gradient
@@ -2762,6 +2869,9 @@ class Discretization:
 
         xp = tensor_operations.get_array_module(stress_field)
         stress_field = xp.einsum('ijq...,q->ijq...', stress_field, xp.asarray(self.quadrature_weights))
+        if self.grid.is_adapted:
+            # adapted grid: the physical weights W_x = W J
+            stress_field = stress_field * self.grid.J.s
         return self.sum_over_quad_points_and_pixels(stress_field)
 
     def integrate_over_cell_mugrid(self, stress_field):

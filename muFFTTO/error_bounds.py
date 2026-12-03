@@ -73,6 +73,8 @@ class TwoSidedBounds2D:
     def __init__(self, discretization, material_data, macro_gradient_field, macro_gradient):
         if discretization.domain_dimension != 2:
             raise ValueError('TwoSidedBounds2D supports only 2D problems')
+        if discretization.grid.is_adapted:
+            raise NotImplementedError('TwoSidedBounds2D: not implemented on adapted grids')
         self.discretization = discretization
         self.comm = discretization.communicator
         self.E = np.asarray(macro_gradient, dtype=float)

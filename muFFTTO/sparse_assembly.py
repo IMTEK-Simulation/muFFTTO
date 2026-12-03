@@ -36,6 +36,8 @@ class SparseAssembly:
     def __init__(self, discretization):
         if discretization.communicator.size > 1:
             raise NotImplementedError('SparseAssembly: serial only (one MPI process)')
+        if discretization.grid.is_adapted:
+            raise NotImplementedError('SparseAssembly: not implemented on adapted grids yet')
         self.discretization = discretization
         dim = discretization.domain_dimension
         tag = f'_sparse_assembly_{next(self._count)}'

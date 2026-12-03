@@ -1,0 +1,586 @@
+"""Tests of grids that move the nodes (muFFTTO.grids): the operators of a discretization on x = X + d(X).
+
+* patch test: a homogeneous material reproduces an affine field exactly on every valid grid (the right-hand side
+  vanishes to round-off and the homogenized tangent is the material), for triangles, Q1, Q2 and hexahedra;
+* the physical weights integrate the cell, sum w_q J = |Y|;
+* laminate on a graded grid: the exact effective conductivity of the layers with their physical widths;
+* K u of the adapted grid equals K u of the regular grid with the pulled-back tangent C~ = J F^-1 C F^-T;
+* the system matrix is symmetric with the constants in its null space, the Jacobi diagonal is its diagonal, the
+  Green preconditioner is that of the regular grid;
+* set_grid_deformation: a new adapted grid is the regular grid, the grid can be moved again (and back), invalid
+  grids leave the grid unchanged; the interface-fitted grids of grid_adaptation end to end;
+* coordinates, two discretizations on one grid and unsupported operators;
+* CPU = GPU and serial = 2 MPI ranks.
+"""
+import json
+import os
+import subprocess
+import sys
+import warnings
+
+import numpy as np
+import pytest
+from mpi4py import MPI
+
+from muFFTTO import domain, grid_adaptation, grids, preconditioners, solvers
+from muFFTTO.tensor_operations import to_host
+
+try:
+    import cupy
+    cupy.cuda.runtime.getDeviceCount()
+    HAS_GPU = True
+except Exception:  # no cupy or no GPU
+    HAS_GPU = False
+
+ELEMENTS = [('linear_triangles', (8, 6)),
+            ('bilinear_rectangle', (8, 6)),
+            ('biquadratic_rectangle', (6, 4)),
+            ('trilinear_hexahedron', (4, 4, 6))]
+SIZES = [1.0, 0.8, 1.2]
+
+
+def smooth_map(domain_size, strength=0.5, seed=0):
+    """A random smooth periodic map x = phi(X): X plus three random Fourier modes, scaled such that
+    |grad d| <= strength (< 1, so that J > 0)."""
+    rng = np.random.default_rng(seed)
+    L = np.asarray(domain_size, float)
+    dim = len(L)
+    modes = [(rng.integers(-2, 3, dim), rng.normal(size=dim), rng.uniform(0, 2 * np.pi)) for _ in range(3)]
+    # d_i = A L_i sum_m a_mi sin(2 pi k_m . X / L + p_m):  |d d_i / d X_j| <= A L_i sum_m |a_mi| 2 pi |k_mj| / L_j
+    bound = np.array([[L[i] * sum(abs(a[i]) * 2 * np.pi * abs(k[j]) / L[j] for k, a, _ in modes)
+                       for j in range(dim)] for i in range(dim)])
+    amplitude = strength / np.linalg.norm(bound)
+
+    def phi(X):
+        shape = (dim,) + (1,) * (X.ndim - 1)
+        d = 0.0
+        for k, a, p in modes:
+            d = d + a.reshape(shape) * np.sin(2 * np.pi * sum(k[i] * X[i] / L[i] for i in range(dim)) + p)
+        return X + amplitude * L.reshape(shape) * d
+    return phi
+
+
+def graded_in_x(domain_size, beta=0.6):
+    """x = X + beta L / (2 pi) sin(2 pi X / L), y = Y: rectangles of different widths, straight grid lines."""
+    L = domain_size[0]
+
+    def phi(X):
+        x = np.array(X, dtype=float, copy=True)
+        x[0] += beta * L / (2 * np.pi) * np.sin(2 * np.pi * X[0] / L)
+        return x
+    return phi
+
+
+def isotropic(dim, lam=1.3, mu=0.7):
+    eye = np.eye(dim)
+    return (lam * np.einsum('ij,kl->ijkl', eye, eye)
+            + mu * (np.einsum('ik,jl->ijkl', eye, eye) + np.einsum('il,jk->ijkl', eye, eye)))
+
+
+def make(problem, element, nb_pixels, grid='regular', device='cpu', **kwargs):
+    cell = domain.PeriodicUnitCell(domain_size=SIZES[:len(nb_pixels)], problem_type=problem)
+    return domain.Discretization(cell, nb_of_pixels_global=nb_pixels, element_type=element, grid=grid,
+                                 device=device, **kwargs)
+
+
+def make_mapped(problem, element, nb_pixels, phi, **kwargs):
+    """A discretization on an adapted grid with the vertices at x = phi(X)."""
+    disc = make(problem, element, nb_pixels, grid='adapted', **kwargs)
+    disc.grid.set_grid_deformation(phi(disc.grid.regular_vertex_coordinates()))
+    return disc
+
+
+def random_material(disc, seed=1):
+    """A random material field: isotropic per quadrature point (elasticity) or SPD matrices (conductivity)."""
+    rng = np.random.default_rng(seed)
+    dim = disc.domain_dimension
+    C = disc.get_material_data_size_field_mugrid(name='C')
+    xp = cupy if disc.device == 'gpu' else np
+    if disc.cell.problem_type == 'elasticity':
+        lam = rng.uniform(0.5, 2.0, size=C.s.shape[4:])
+        mu = rng.uniform(0.5, 2.0, size=C.s.shape[4:])
+        eye = np.eye(dim)
+        C.s[...] = xp.asarray(np.einsum('ij,kl->ijkl', eye, eye)[(...,) + (None,) * (dim + 1)] * lam
+                              + (np.einsum('ik,jl->ijkl', eye, eye) + np.einsum('il,jk->ijkl', eye, eye))[
+                                  (...,) + (None,) * (dim + 1)] * mu)
+    else:
+        a = rng.uniform(0.5, 2.0, size=C.s.shape[2:])
+        v = rng.normal(size=(dim,) + C.s.shape[2:])
+        C.s[...] = xp.asarray(np.eye(dim)[(...,) + (None,) * (dim + 1)] * a + 0.3 * np.einsum('i...,j...->ij...', v, v))
+    return C
+
+
+def homogeneous_material(disc, C_ij):
+    C = disc.get_material_data_size_field_mugrid(name='C_homogeneous')
+    xp = cupy if disc.device == 'gpu' else np
+    C.s[...] = xp.asarray(C_ij[(...,) + (None,) * (disc.domain_dimension + 1)])
+    return C
+
+
+def effective_tangent(disc, C, C_ref, formulation, tol=1e-10):
+    """Columns <sigma> for the unit macro gradients (CG with the Green preconditioner)."""
+    dim = disc.domain_dimension
+    E = disc.get_gradient_size_field(name='E')
+    rhs = disc.get_unknown_size_field(name='rhs')
+    u = disc.get_unknown_size_field(name='u')
+    green = preconditioners.Green(disc, C_ref, formulation=formulation, name='green')
+
+    def hessp(v, Kv):
+        disc.apply_system_matrix_mugrid(C, v, Kv, formulation=formulation)
+
+    rows = E.s.shape[0]
+    C_eff = np.zeros((rows, dim, rows, dim))
+    for k in range(rows):
+        for m in range(dim):
+            E_kl = np.zeros((rows, dim))
+            E_kl[k, m] = 1.0
+            disc.get_macro_gradient_field_mugrid(E_kl, E)
+            disc.get_rhs_mugrid(C, E, rhs)
+            u.s[...] = 0.0
+            solvers.conjugate_gradients(disc.communicator, disc.field_collection, hessp, rhs, u, green.apply,
+                                        tol=tol)
+            C_eff[:, :, k, m] = disc.get_homogenized_stress_mugrid(C, u, E, formulation=formulation)
+    return C_eff
+
+
+# ---------------------------------------------------------------------------
+# patch test and weights
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('element, nb_pixels', ELEMENTS)
+@pytest.mark.parametrize('problem', ['elasticity', 'conductivity'])
+def test_patch_test_on_smooth_grid(problem, element, nb_pixels):
+    """Homogeneous material on a curved grid: u = E.x is exact, so the right-hand side vanishes and <sigma> = C:E."""
+    dim = len(nb_pixels)
+    disc = make_mapped(problem, element, nb_pixels, smooth_map(SIZES[:dim]))
+    assert disc.grid.is_adapted and 0 < disc.grid.min_J < 1 < disc.grid.max_J
+    anisotropic = np.array([[1.5, 0.3, 0.1], [0.3, 0.8, 0.2], [0.1, 0.2, 1.1]])[:dim, :dim]
+    C_ij = isotropic(dim) if problem == 'elasticity' else anisotropic
+    C = homogeneous_material(disc, C_ij)
+    E = disc.get_gradient_size_field(name='E')
+    E_ij = np.random.default_rng(2).normal(size=E.s.shape[:2])
+    formulation = None
+    if problem == 'elasticity':
+        E_ij = 0.5 * (E_ij + E_ij.T)
+        formulation = 'small_strain'
+    disc.get_macro_gradient_field_mugrid(E_ij, E)
+    rhs = disc.get_unknown_size_field(name='rhs')
+    disc.get_rhs_mugrid(C, E, rhs)
+    assert np.max(np.abs(rhs.s)) < 1e-14 * np.max(np.abs(C_ij))
+
+    u = disc.get_unknown_size_field(name='u')
+    u.s[...] = 0.0
+    stress = disc.get_homogenized_stress_mugrid(C, u, E, formulation=formulation)
+    expected = (np.einsum('ijkl,kl->ij', C_ij, E_ij) if problem == 'elasticity'
+                else np.einsum('ij,uj->ui', C_ij, E_ij))
+    np.testing.assert_allclose(stress, expected, atol=1e-14 * np.max(np.abs(expected)) * 10)
+    energy = disc.get_homogenized_energy_mugrid(C, u, E, formulation=formulation)
+    assert energy == pytest.approx(np.sum(expected * E_ij), rel=1e-13)
+
+
+@pytest.mark.parametrize('element, nb_pixels', ELEMENTS)
+def test_physical_weights_integrate_the_cell(element, nb_pixels):
+    dim = len(nb_pixels)
+    disc = make_mapped('conductivity', element, nb_pixels, smooth_map(SIZES[:dim], seed=3))
+    ones = disc.get_temperature_gradient_size_field(name='ones')
+    ones.s[...] = 1.0
+    volume = disc.integrate_over_cell_mugrid(ones)
+    assert volume[0, 0] == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
+    # the numpy variant and the N^T W route (sum of the nodal values of N^T W 1) agree
+    assert disc.integrate_over_cell(np.ones(ones.s.shape))[0, 0] == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
+    f = disc.get_quad_field_scalar(name='f')
+    f.s[...] = 1.0
+    nodal = disc.get_scalar_field(name='nodal')
+    disc.apply_N_transposed_operator_mugrid(f, nodal, apply_weights=True)
+    assert np.sum(nodal.s) == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
+
+
+# ---------------------------------------------------------------------------
+# exact solution: laminate on a graded grid
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('element, nb_pixels', [('bilinear_rectangle', (8, 4)), ('linear_triangles', (8, 4)),
+                                                ('biquadratic_rectangle', (6, 2))])
+def test_laminate_on_graded_grid_is_exact(element, nb_pixels):
+    """Layers of one pixel column each, with the physical widths of the graded grid: A_xx is the harmonic mean,
+    A_yy the arithmetic mean (weighted by the physical widths); FE reproduce the laminate solution exactly."""
+    phi = graded_in_x(SIZES)
+    disc = make_mapped('conductivity', element, nb_pixels, phi)
+    rng = np.random.default_rng(4)
+    a = rng.uniform(1.0, 10.0, size=nb_pixels[0])                       # conductivity of every pixel column
+    C = disc.get_material_data_size_field_mugrid(name='C')
+    column = np.asarray(disc.fft.icoords)[0]                            # global x index of the local pixels
+    C.s[...] = np.eye(2)[:, :, None, None, None] * a[column][None, None, None]
+    L = SIZES[0]
+    X = np.arange(nb_pixels[0] + 1) * L / nb_pixels[0]
+    width = np.diff(phi(np.stack([X, np.zeros_like(X)]))[0])            # physical widths of the columns
+    assert np.sum(width) == pytest.approx(L)
+    A_eff = effective_tangent(disc, C, np.eye(2), None, tol=1e-12)[0, :, 0, :]
+    np.testing.assert_allclose(A_eff, np.diag([L / np.sum(width / a), np.sum(width * a) / L]), rtol=1e-9,
+                               atol=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# the operator: pulled-back tangent, symmetry, diagonal, Green
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('element, nb_pixels', ELEMENTS)
+@pytest.mark.parametrize('problem', ['elasticity', 'conductivity'])
+def test_system_matrix_equals_regular_grid_with_pulled_back_tangent(problem, element, nb_pixels):
+    """K u = B^T W [J (C : (B u F^-1)) F^-T] = B^T W C~ B u with C~ = J F^-1 C F^-T (the C~ route of the
+    dual-preconditioner study)."""
+    dim = len(nb_pixels)
+    disc = make_mapped(problem, element, nb_pixels, smooth_map(SIZES[:dim], seed=5))
+    C = random_material(disc)
+    formulation = 'small_strain' if problem == 'elasticity' else None
+    u = disc.get_unknown_size_field(name='u')
+    u.s[...] = np.random.default_rng(6).normal(size=u.s.shape)
+    Ku = disc.get_unknown_size_field(name='Ku')
+    disc.apply_system_matrix_mugrid(C, u, Ku, formulation=formulation)
+
+    C_tilde = disc.grid.pull_back_tangent(C)
+    Ku_tilde = disc.get_unknown_size_field(name='Ku_tilde')
+    with disc.regular_grid():
+        assert not disc.grid.is_adapted
+        disc.apply_system_matrix_mugrid(C_tilde, u, Ku_tilde, formulation=None)   # C~ is not minor symmetric
+    assert disc.grid.is_adapted
+    np.testing.assert_allclose(Ku.s, Ku_tilde.s, rtol=0, atol=1e-13 * np.max(np.abs(Ku.s)))
+
+
+@pytest.mark.parametrize('element, nb_pixels', [('bilinear_rectangle', (8, 6)), ('trilinear_hexahedron', (4, 4, 6))])
+def test_explicit_stress_operators_and_stress_field(element, nb_pixels):
+    """The operators with an explicit constitutive law (Newton solvers) and the stress field see the grid as the
+    material operators do: K u, the right-hand side and <sigma> agree, and the integral of the stress field with
+    the physical weights is the homogenized stress."""
+    dim = len(nb_pixels)
+    disc = make_mapped('elasticity', element, nb_pixels, smooth_map(SIZES[:dim], seed=11))
+    C = random_material(disc)
+
+    def constitutive(gradient, stress):                  # sigma = C : grad u (in place allowed)
+        stress.s[...] = np.einsum('ijkl...,kl...->ij...', C.s, gradient.s)
+
+    u = disc.get_unknown_size_field(name='u')
+    u.s[...] = np.random.default_rng(12).normal(size=u.s.shape)
+    Ku = disc.get_unknown_size_field(name='Ku')
+    Ku_explicit = disc.get_unknown_size_field(name='Ku_explicit')
+    disc.apply_system_matrix_mugrid(C, u, Ku, formulation='small_strain')
+    disc.apply_system_matrix_mugrid_explicit_stress(constitutive, u, Ku_explicit, formulation='small_strain')
+    np.testing.assert_allclose(Ku_explicit.s, Ku.s, rtol=0, atol=1e-13 * np.max(np.abs(Ku.s)))
+
+    E = disc.get_gradient_size_field(name='E')
+    E_ij = np.array([[0.3, 0.1, 0.0], [0.1, -0.2, 0.05], [0.0, 0.05, 0.1]])[:dim, :dim]
+    disc.get_macro_gradient_field_mugrid(E_ij, E)
+    rhs = disc.get_unknown_size_field(name='rhs')
+    disc.get_rhs_mugrid(C, E, rhs)
+    rhs_explicit = disc.get_unknown_size_field(name='rhs_explicit')
+    disc.get_rhs_explicit_stress_mugrid(constitutive, E, rhs_explicit)          # -B^T W sigma(E)
+    np.testing.assert_allclose(rhs_explicit.s, rhs.s, rtol=0, atol=1e-13 * np.max(np.abs(rhs.s)))
+
+    stress = disc.get_homogenized_stress_mugrid(C, u, E, formulation='small_strain')
+    stress_explicit = disc.get_homogenized_stress_mugrid_explicit_stress(constitutive, u, E, formulation='small_strain')
+    np.testing.assert_allclose(stress_explicit, stress, rtol=1e-13, atol=1e-13 * np.max(np.abs(stress)))
+    stress_field = disc.get_gradient_size_field(name='stress_field')
+    disc.get_stress_field_mugrid(C, u, E, stress_field, formulation='small_strain')
+    integral = disc.integrate_over_cell_mugrid(stress_field) / np.prod(SIZES[:dim])
+    np.testing.assert_allclose(integral, stress, rtol=1e-13, atol=1e-13 * np.max(np.abs(stress)))
+
+
+@pytest.mark.parametrize('element, nb_pixels', [('linear_triangles', (4, 4)), ('bilinear_rectangle', (4, 4)),
+                                                ('biquadratic_rectangle', (2, 2))])
+@pytest.mark.parametrize('problem', ['elasticity', 'conductivity'])
+def test_system_matrix_is_symmetric_with_constant_null_space(problem, element, nb_pixels):
+    disc = make_mapped(problem, element, nb_pixels, smooth_map(SIZES[:2], strength=0.6, seed=7))
+    C = random_material(disc)
+    formulation = 'small_strain' if problem == 'elasticity' else None
+    K = disc.get_system_matrix_mugrid(C, formulation=formulation)
+    scale = np.max(np.abs(K))
+    np.testing.assert_allclose(K, K.T, rtol=0, atol=1e-13 * scale)
+    nb_components = disc.cell.unknown_shape[0]
+    translations = np.kron(np.eye(nb_components), np.ones(K.shape[0] // nb_components))   # dof order [f, n, x, y]
+    assert np.max(np.abs(K @ translations.T)) < 1e-13 * scale
+    assert np.linalg.eigvalsh(K)[nb_components] > 1e-8 * scale     # only the translations are in the null space
+
+    # the Jacobi preconditioner holds 1 / sqrt(diag K) of the physical K
+    jacobi = disc.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=C, formulation=formulation)
+    np.testing.assert_allclose(jacobi.s.ravel(), 1 / np.sqrt(np.diag(K)), rtol=1e-12)
+
+
+@pytest.mark.parametrize('element, nb_pixels', [('bilinear_rectangle', (8, 6)), ('biquadratic_rectangle', (6, 4))])
+def test_green_preconditioner_is_that_of_the_regular_grid(element, nb_pixels):
+    C_ref = isotropic(2)
+    adapted = make_mapped('elasticity', element, nb_pixels, smooth_map(SIZES[:2]))
+    regular = make('elasticity', element, nb_pixels)
+    r_values = np.random.default_rng(8).normal(size=adapted.get_unknown_size_field(name='r').s.shape)
+    results = []
+    for disc in (adapted, regular):
+        r = disc.get_unknown_size_field(name='r')
+        r.s[...] = r_values
+        z = disc.get_unknown_size_field(name='z')
+        preconditioners.Green(disc, C_ref, formulation='small_strain', name='green').apply(r, z)
+        results.append(z.s.copy())
+    np.testing.assert_array_equal(results[0], results[1])
+
+
+def test_green_jacobi_converges_on_adapted_grid():
+    """CG with Green-Jacobi (diagonal of the physical K) solves the problem on a strongly graded grid."""
+    nb_pixels = (16, 16)
+    disc = make_mapped('elasticity', 'bilinear_rectangle', nb_pixels, graded_in_x(SIZES, beta=0.8))
+    C = random_material(disc)
+    E = disc.get_gradient_size_field(name='E')
+    disc.get_macro_gradient_field_mugrid(np.array([[1.0, 0.2], [0.2, -0.5]]), E)
+    rhs = disc.get_unknown_size_field(name='rhs')
+    disc.get_rhs_mugrid(C, E, rhs)
+    u = disc.get_unknown_size_field(name='u')
+    M = preconditioners.GreenJacobi(disc, preconditioners.isotropic_identity(2), C, formulation='small_strain')
+
+    def hessp(v, Kv):
+        disc.apply_system_matrix_mugrid(C, v, Kv, formulation='small_strain')
+
+    _, info = solvers.conjugate_gradients(disc.communicator, disc.field_collection, hessp, rhs, u, M.apply,
+                                          tol=1e-8)
+    assert info['converged']
+    residual = disc.get_unknown_size_field(name='residual')
+    hessp(u, residual)
+    assert np.max(np.abs(residual.s - rhs.s)) < 1e-6 * np.max(np.abs(rhs.s))
+
+
+# ---------------------------------------------------------------------------
+# set_grid_deformation and the interface-fitted grids
+# ---------------------------------------------------------------------------
+def system_matrix_times_random_vector(disc, seed=13):
+    C = random_material(disc)
+    u = disc.get_unknown_size_field(name='u')
+    u.s[...] = np.random.default_rng(seed).normal(size=u.s.shape)
+    Ku = disc.get_unknown_size_field(name='Ku')
+    disc.apply_system_matrix_mugrid(C, u, Ku, formulation='small_strain')
+    return Ku.s.copy()
+
+
+def test_grid_argument_and_new_adapted_grid():
+    """grid='adapted' starts as the regular grid (the same K u, bit for bit); unknown grids and moving the nodes of
+    a regular grid raise."""
+    regular = make('elasticity', 'bilinear_rectangle', (8, 6))
+    adapted = make('elasticity', 'bilinear_rectangle', (8, 6), grid='adapted')
+    assert isinstance(regular.grid, grids.RegularGrid) and isinstance(adapted.grid, grids.AdaptedGrid)
+    assert adapted.grid.min_J == adapted.grid.max_J == 1.0 and adapted.grid.phase is None
+    np.testing.assert_array_equal(system_matrix_times_random_vector(adapted),
+                                  system_matrix_times_random_vector(regular))
+    with pytest.raises(ValueError, match='Unknown grid'):
+        make('elasticity', 'bilinear_rectangle', (8, 6), grid='curved')
+    with pytest.raises(ValueError, match="grid='adapted'"):
+        regular.grid.set_grid_deformation(adapted.grid.regular_vertex_coordinates())
+
+
+def test_grid_can_be_moved_again():
+    """set_grid_deformation a second time gives the grid of a new discretization with that deformation, bit for
+    bit; moving the vertices back to X gives the regular grid."""
+    phi_1, phi_2 = smooth_map(SIZES[:2], seed=1), smooth_map(SIZES[:2], seed=2)
+    disc = make_mapped('elasticity', 'bilinear_rectangle', (8, 6), phi_1)
+    J_1 = disc.grid.J.s.copy()
+    X = disc.grid.regular_vertex_coordinates()
+    disc.grid.set_grid_deformation(phi_2(X))
+    fresh = make_mapped('elasticity', 'bilinear_rectangle', (8, 6), phi_2)
+    assert not np.array_equal(disc.grid.J.s, J_1)
+    for name in ('displacement', 'F_inv', 'J'):
+        np.testing.assert_array_equal(getattr(disc.grid, name).s, getattr(fresh.grid, name).s)
+    np.testing.assert_array_equal(system_matrix_times_random_vector(disc), system_matrix_times_random_vector(fresh))
+
+    disc.grid.set_grid_deformation(X)
+    regular = make('elasticity', 'bilinear_rectangle', (8, 6))
+    assert disc.grid.min_J == disc.grid.max_J == 1.0
+    np.testing.assert_array_equal(system_matrix_times_random_vector(disc),
+                                  system_matrix_times_random_vector(regular))
+
+
+@pytest.mark.parametrize('method', [grid_adaptation.zecevic, grid_adaptation.snap])
+def test_interface_fitted_grid_end_to_end(method):
+    """An adaptation method of grid_adaptation gives the vertex coordinates and the phase: valid grid, a phase per
+    pixel, the effective conductivity within the bounds of the physical phase fractions."""
+    nb_pixels = (16, 16)
+    disc = make('conductivity', 'bilinear_rectangle', nb_pixels, grid='adapted')
+    x, phase = method(disc, geometry='circle_inclusion', verbose=False)
+    assert x.shape == (2, *nb_pixels) and phase.shape == nb_pixels
+    disc.grid.set_grid_deformation(x, phase=phase)
+    assert disc.grid.min_J > 0.0
+    phase = disc.grid.phase
+    assert phase.shape == tuple(disc.nb_of_pixels)
+    assert set(np.unique(phase)) == {0.0, 1.0}
+
+    a = np.where(phase == 1, 10.0, 1.0)                                  # one conductivity per pixel
+    C = disc.get_material_data_size_field_mugrid(name='C')
+    C.s[...] = np.eye(2)[:, :, None, None, None] * a[None, None, None]
+    area = disc.get_quad_field_scalar(name='area')                         # physical area of the phase-1 pixels
+    area.s[...] = (phase == 1)[None, None, None]
+    fraction = disc.integrate_over_cell_mugrid(area)[0, 0] / np.prod(SIZES[:2])
+    assert 0.0 < fraction < 1.0
+    A_eff = effective_tangent(disc, C, np.eye(2), None)[0, :, 0, :]
+    np.testing.assert_allclose(A_eff, A_eff.T, atol=1e-8)
+    eigenvalues = np.linalg.eigvalsh(A_eff)
+    assert eigenvalues.min() > 1 / (fraction / 10.0 + (1 - fraction) / 1.0)       # Reuss
+    assert eigenvalues.max() < fraction * 10.0 + (1 - fraction) * 1.0               # Voigt
+
+
+# ---------------------------------------------------------------------------
+# coordinates, shared grid, errors
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize('element, nb_pixels', [('bilinear_rectangle', (8, 6)), ('biquadratic_rectangle', (6, 4))])
+def test_coordinates_are_physical(element, nb_pixels):
+    phi = smooth_map(SIZES[:2], seed=9)
+    adapted = make_mapped('elasticity', element, nb_pixels, phi)
+    regular = make('elasticity', element, nb_pixels)
+    X = regular.get_nodal_points_coordinates().s.copy()
+    x = adapted.get_nodal_points_coordinates().s
+    np.testing.assert_allclose(x, X + adapted.grid.displacement.s, rtol=0, atol=1e-15)
+    np.testing.assert_allclose(x[:, 0], phi(X[:, 0]), rtol=0, atol=1e-14)    # the vertices are mapped exactly
+    if adapted.nb_nodes_per_pixel > 1:   # biquadratic: further nodes on the bilinear map of the pixel (subparametric)
+        x00, x10, x01, x11 = (np.roll(x[:, 0], (-a, -b), axis=(1, 2)) for a, b in ((0, 0), (1, 0), (0, 1), (1, 1)))
+        # periodic images: the right / upper corners of the last pixel column / row are shifted by the cell size
+        last = np.indices(nb_pixels) == np.reshape(nb_pixels, (2, 1, 1)) - 1                    # [2, x, y]
+        shift_x = np.where(last[0], 1.0, 0.0) * np.array([SIZES[0], 0])[:, None, None]
+        shift_y = np.where(last[1], 1.0, 0.0) * np.array([0, SIZES[1]])[:, None, None]
+        x10, x01, x11 = x10 + shift_x, x01 + shift_y, x11 + shift_x + shift_y
+        np.testing.assert_allclose(x[:, 1], (x00 + x10) / 2, atol=1e-14)
+        np.testing.assert_allclose(x[:, 2], (x00 + x01) / 2, atol=1e-14)
+        np.testing.assert_allclose(x[:, 3], (x00 + x10 + x01 + x11) / 4, atol=1e-14)
+    # the quadrature points move with the grid
+    Xq = regular.get_quad_points_coordinates().s.copy()
+    xq = adapted.get_quad_points_coordinates().s
+    displacement_q = adapted.get_custom_size_quad_field('d_q', (2, 1))
+    adapted.apply_N_operator_mugrid(adapted.grid.displacement, displacement_q)
+    np.testing.assert_allclose(xq, Xq + displacement_q.s[:, 0], atol=1e-15)
+
+
+def test_two_discretizations_on_one_grid():
+    """The same vertex coordinates for two discretizations, e.g. displacement and damage of phase-field fracture."""
+    disc_u = make_mapped('elasticity', 'bilinear_rectangle', (8, 6), smooth_map(SIZES[:2]))
+    disc_d = make_mapped('conductivity', 'bilinear_rectangle', (8, 6), smooth_map(SIZES[:2]))
+    assert disc_d.grid.discretization is disc_d
+    np.testing.assert_array_equal(disc_d.grid.J.s, disc_u.grid.J.s)
+    np.testing.assert_array_equal(disc_d.grid.F_inv.s, disc_u.grid.F_inv.s)
+
+
+def test_regular_grid_context_restores_the_grid():
+    disc = make_mapped('conductivity', 'bilinear_rectangle', (8, 6), smooth_map(SIZES[:2]))
+    grid = disc.grid
+    with pytest.raises(RuntimeError):
+        with disc.regular_grid():
+            assert not disc.grid.is_adapted
+            raise RuntimeError
+    assert disc.grid is grid
+
+
+def test_moved_vertex_phase_and_invalid_grid():
+    nb_pixels = (8, 6)
+    h = np.asarray(SIZES[:2]) / nb_pixels
+    disc = make('elasticity', 'bilinear_rectangle', nb_pixels, grid='adapted')
+    X = disc.grid.regular_vertex_coordinates()
+    x = X.copy()
+    x[0, 3, 2] += 0.3 * h[0]
+    phase = np.zeros(nb_pixels)
+    phase[2:5, 1:3] = 1
+    disc.grid.set_grid_deformation(x, phase=phase)
+    np.testing.assert_array_equal(disc.grid.phase, phase)
+    # J = 1 +- 0.3 dN/dX h of the moved corner, largest at the Gauss point next to it: (1 + 1/sqrt(3)) / 2
+    gauss = (1 + 1 / np.sqrt(3)) / 2
+    assert disc.grid.min_J == pytest.approx(1 - 0.3 * gauss) and disc.grid.max_J == pytest.approx(1 + 0.3 * gauss)
+
+    # invalid input: an error, and the grid stays as it was
+    before = {name: getattr(disc.grid, name).s.copy() for name in ('displacement', 'F_inv', 'J')}
+    x[0, 3, 2] += 1.2 * h[0]               # the node passes its neighbour: J < 0 at a Gauss point
+    with pytest.raises(ValueError, match='not a valid grid'):
+        disc.grid.set_grid_deformation(x)
+    with pytest.raises(ValueError, match='shape'):
+        disc.grid.set_grid_deformation(X[:, :4, :4])
+    with pytest.raises(ValueError, match='shape'):
+        disc.grid.set_grid_deformation(X, phase=phase[:4])
+    for name, values in before.items():
+        np.testing.assert_array_equal(getattr(disc.grid, name).s, values)
+    np.testing.assert_array_equal(disc.grid.phase, phase)
+
+    disc.grid.set_grid_deformation(X)      # without a phase the grid has none
+    assert disc.grid.phase is None
+
+
+def test_unsupported_operators_raise():
+    from muFFTTO import multigrid, sparse_assembly
+    disc = make_mapped('elasticity', 'bilinear_rectangle', (8, 8), smooth_map(SIZES[:2]))
+    u = disc.get_unknown_size_field(name='u')
+    hessian = disc.get_displacement_hessian_size_field(name='hessian')
+    with pytest.raises(NotImplementedError):
+        disc.apply_hessian_operator_to_vector_field_mugrid(u, hessian)
+    with pytest.raises(NotImplementedError):
+        sparse_assembly.SparseAssembly(disc)
+    with pytest.raises(NotImplementedError):
+        multigrid.Multigrid(disc, isotropic(2))
+    with pytest.raises(NotImplementedError):
+        make('elasticity', 'trilinear_hexahedron_1Q_hg', (4, 4, 4), grid='adapted')
+
+
+# ---------------------------------------------------------------------------
+# CPU = GPU, serial = MPI
+# ---------------------------------------------------------------------------
+@pytest.mark.skipif(not HAS_GPU, reason='no GPU')
+@pytest.mark.parametrize('element, nb_pixels', [('bilinear_rectangle', (8, 6)), ('trilinear_hexahedron', (4, 4, 6))])
+def test_cpu_and_gpu_agree(element, nb_pixels):
+    dim = len(nb_pixels)
+    results = {}
+    for device in ('cpu', 'gpu'):
+        disc = make_mapped('elasticity', element, nb_pixels, smooth_map(SIZES[:dim]), device=device)
+        C = random_material(disc)
+        u = disc.get_unknown_size_field(name='u')
+        u.s[...] = (cupy if device == 'gpu' else np).asarray(np.random.default_rng(10).normal(size=u.s.shape))
+        Ku = disc.get_unknown_size_field(name='Ku')
+        disc.apply_system_matrix_mugrid(C, u, Ku, formulation='small_strain')
+        E = disc.get_gradient_size_field(name='E')
+        disc.get_macro_gradient_field_mugrid(np.eye(dim), E)
+        stress = disc.get_homogenized_stress_mugrid(C, u, E, formulation='small_strain')
+        results[device] = (to_host(Ku.s), to_host(disc.grid.J.s), stress)
+    for cpu, gpu in zip(results['cpu'], results['gpu']):
+        np.testing.assert_allclose(gpu, cpu, rtol=1e-12, atol=1e-12 * np.max(np.abs(cpu)))
+
+
+def compute_reference_values():
+    """Effective tangents on a mapped and on an adapted grid (the same numbers on any number of ranks)."""
+    disc = make_mapped('elasticity', 'bilinear_rectangle', (8, 8), smooth_map(SIZES[:2]))
+    C = disc.get_material_data_size_field_mugrid(name='C')    # a function of the global position: rank independent
+    lam = 1.0 + 0.5 * np.sin(2 * np.pi * np.asarray(disc.fft.coords)[0])                 # [x, y]
+    eye = np.eye(2)
+    C.s[...] = (np.einsum('ij,kl->ijkl', eye, eye)[..., None, None, None] * lam[None, None, None, None, None]
+                + (np.einsum('ik,jl->ijkl', eye, eye) + np.einsum('il,jk->ijkl', eye, eye))[..., None, None, None])
+    C_mapped = effective_tangent(disc, C, isotropic(2), 'small_strain')
+
+    disc = make('conductivity', 'bilinear_rectangle', (16, 16), grid='adapted')
+    x, phase = grid_adaptation.zecevic(disc, geometry='circle_inclusion', verbose=False)
+    disc.grid.set_grid_deformation(x, phase=phase)
+    C = disc.get_material_data_size_field_mugrid(name='C')
+    C.s[...] = np.eye(2)[:, :, None, None, None] * np.where(disc.grid.phase == 1, 10.0, 1.0)[None, None, None]
+    A_adapted = effective_tangent(disc, C, np.eye(2), None)
+    return {'C_mapped': C_mapped.tolist(), 'A_adapted': A_adapted.tolist()}
+
+
+@pytest.mark.skipif(MPI.COMM_WORLD.size > 1, reason='driver test: it spawns its own mpirun, run it without mpirun')
+def test_serial_and_mpi_give_the_same_results(tmp_path):
+    if not any(os.access(os.path.join(path, 'mpirun'), os.X_OK)
+               for path in os.environ.get('PATH', '').split(os.pathsep)):
+        pytest.skip('mpirun not found')
+    import muGrid
+    if not muGrid.has_mpi:
+        pytest.skip('muGrid built without MPI (e.g. the PyPI wheel)')
+    # importing mpi4py initialised MPI in this process; its environment variables make a nested mpirun fail
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(('OMPI_', 'PMIX_', 'PMI_'))}
+    results = {}
+    for nb_ranks in (1, 2):
+        output = tmp_path / f'grids_{nb_ranks}.json'
+        run = subprocess.run(['mpirun', '-n', str(nb_ranks), sys.executable, '-m', 'mpi4py', __file__, str(output)],
+                             env=environment, capture_output=True, text=True)
+        assert run.returncode == 0, f'mpirun -n {nb_ranks} failed:\n{run.stdout}\n{run.stderr}'
+        results[nb_ranks] = json.loads(output.read_text())
+    for name in ('C_mapped', 'A_adapted'):
+        np.testing.assert_allclose(results[2][name], results[1][name], rtol=1e-9, atol=1e-11)
+
+
+if __name__ == '__main__':
+    # entry point of test_serial_and_mpi_give_the_same_results: mpirun -n <n> python test_grids.py <output.json>
+    warnings.simplefilter('ignore')
+    values = compute_reference_values()
+    if MPI.COMM_WORLD.rank == 0:
+        with open(sys.argv[1], 'w') as f:
+            json.dump(values, f)

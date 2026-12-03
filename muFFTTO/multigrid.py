@@ -325,6 +325,9 @@ class Multigrid:
                  coarse_element=None, coarse_hourglass_eps=None, n_agglomerate=16, operator='stencil',
                  precision='double', lmax='bound'):
         assert lmax in ('bound', 'power')
+        if discretization.grid.is_adapted:
+            raise NotImplementedError('Multigrid: not implemented on adapted grids yet (needs the full-tensor fine '
+                                      'operator, e.g. a Galerkin hierarchy)')
         self.lmax = lmax
         self._lmax_bounds = {}                                  # bound per kind of level (see _lmax_bound)
         self.degree = degree

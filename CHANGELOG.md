@@ -3,6 +3,27 @@ This file lists all changes to the code
 Unreleased
 ----------
 
+* Adapted grids, step A1 of the restructuring: `Discretization(..., grid='regular' | 'adapted')`.
+  The adaptation is separate from the discretization: `grid='adapted'` starts as the regular grid, and
+  `disc.grid.set_grid_deformation(x, phase=None)` moves its vertices to `x` (from any algorithm), as often as needed.
+  - New `muFFTTO/grids.py`: `RegularGrid` (default) and `AdaptedGrid` (`set_grid_deformation`, which checks
+    `J > 0` and leaves the grid unchanged otherwise; `regular_vertex_coordinates()`; `F_inv`, `J`, `min_J`,
+    `max_J`; `phase` of the local pixels).
+  - `grid_adaptation.zecevic(disc, geometry, ...)` and `grid_adaptation.snap(...)` return the vertex coordinates and
+    the pixel phase of an interface-fitted grid for a discretization (computed on rank 0 and broadcast).
+  - The gradient operator, its transpose, the interpolation transpose and the quadrature weights include the grid
+    map (`grad_x = grad_X . F^-1`, `W_x = W J`), so the system matrix, right-hand side, stresses, energies and the
+    explicit-stress operators act on the physical grid. The macroscopic gradient is physical (`u = E . x + u~`).
+    Results on regular grids are bit-identical.
+  - The Green preconditioner keeps the operator of the regular grid (`Discretization.regular_grid()`); the Jacobi
+    and Green-Jacobi diagonal is that of the physical `K`.
+  - Not yet on adapted grids (`NotImplementedError`): Hessian operators, hourglass control, sparse assembly,
+    multigrid, two-sided error bounds, the `*_deformed_grid` methods (use the plain ones).
+  - The topology-optimization functions use the operators of the discretization instead of its stencils.
+  - Fixed `geometry.circle_inclusion` for point lists `[2, N]` (as `grid_adaptation` passes them).
+  - Example `examples/grid_adaptation/example_2D_adapted_grid_elasticity.py` (one discretization adapted with two
+    methods), tests `test/test_grids.py`.
+
 * Direct solution of (finite-strain) cell problems, serial:
   - `muFFTTO/direct_solvers.py`: symmetric sparse factorisation with the inertia (number of negative eigenvalues);
     backends SciPy (default, SuperLU without pivoting, pip-installable), MUMPS and cuDSS (optional).

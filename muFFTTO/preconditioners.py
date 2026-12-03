@@ -15,6 +15,10 @@ discretization) and has the method ``apply(r, z)``:
 * :class:`Dual` -- the dual preconditioner ``G K(C_ref C^-1 C_ref) G``: Green applied before and after the stiffness
   of the dual material ``C_ref C(x)^-1 C_ref`` (:func:`dual_material`), with ``C_ref`` the stiff (solid) tangent.
 
+Adapted grids (:mod:`muFFTTO.grids`): the Green operator is built on the regular grid (it must be the same in every
+pixel), while the Jacobi diagonal is that of the system matrix on the physical grid. Green-Jacobi therefore sees the
+grid through its diagonal.
+
 Material updates: :meth:`Jacobi.update`, :meth:`GreenJacobi.update` recompute the diagonal for a new material; the
 dual material of a :class:`muFFTTO.material_data.ScaledMaterial` follows its scale field (nothing to update), a full field
 is recomputed with :meth:`Dual.update`.
@@ -76,11 +80,12 @@ class Green(mugrid_preconditioners.Preconditioner):
 
         def apply(u, f):
             u_work.s[...] = u.s.reshape(u_work.s.shape)
-            if self.operator is not None:
-                self.operator(input_field_inxyz=u_work, output_field_inxyz=f_work)
-            else:
-                d.apply_system_matrix_mugrid(material_data_field=self.reference_material, input_field_inxyz=u_work,
-                                             output_field_inxyz=f_work, formulation=self.formulation)
+            with d.regular_grid():      # K_ref of the regular grid (the same in every pixel), also on adapted grids
+                if self.operator is not None:
+                    self.operator(input_field_inxyz=u_work, output_field_inxyz=f_work)
+                else:
+                    d.apply_system_matrix_mugrid(material_data_field=self.reference_material, input_field_inxyz=u_work,
+                                                 output_field_inxyz=f_work, formulation=self.formulation)
             f.s[...] = f_work.s.reshape(f.s.shape)
         return apply
 

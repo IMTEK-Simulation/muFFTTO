@@ -320,7 +320,7 @@ def circle_inclusion(coords, radius=None):
         # historical definition: squared distance < 0.1 (kept bit-identical)
         inclusion = Shape(lambda c: periodic_distance_sq(c, center) < 0.1)
     else:
-        quasi_1d = dim == 2 and coords.shape[2] == 1
+        quasi_1d = dim == 2 and coords.ndim == 3 and coords.shape[2] == 1   # (point lists [2, N]: never 1D)
         inclusion = ball(center, 0.2 if radius is None else radius,
                          axes=[0] if quasi_1d else None)
     return indicator(~inclusion, coords)
