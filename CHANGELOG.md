@@ -3,6 +3,9 @@ This file lists all changes to the code
 Unreleased
 ----------
 
+* Q2 element (`biquadratic_rectangle`): optional 3x3 Gauss-Lobatto quadrature, element type
+  `biquadratic_rectangle_lobatto` or `Element.biquadratic_quad(pixel_size, quadrature='lobatto')` (points on the
+  9 element nodes). 3x3 Gauss-Legendre stays the default.
 * Direct solution of (finite-strain) cell problems, serial:
   - `muFFTTO/direct_solvers.py`: symmetric sparse factorisation with the inertia (number of negative eigenvalues);
     backends SciPy (default, SuperLU without pivoting, pip-installable), MUMPS and cuDSS (optional).
