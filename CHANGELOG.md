@@ -114,6 +114,8 @@ Unreleased
     layer, the contact by Dirichlet conditions (active set) on a regular and a graded grid, against Hertz. Tests: forces
     over bent and tilted faces (2D, 3D), patch test on distorted grids with sliding faces (Q1, P1, hexahedra), the
     sliding-face check, the adapted cases in the serial = 2 ranks and CPU = GPU tests.
+  - `examples/boundary_conditions/overview_boundary_conditions.py`: one overview sheet of the boundary conditions
+    (B1-B4), every panel computed with the library.
   - Still not: forces for elements with several nodes per pixel (biquadratic).
 
 * Direct solution of (finite-strain) cell problems, serial:
