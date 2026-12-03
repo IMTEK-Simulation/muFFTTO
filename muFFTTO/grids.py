@@ -47,8 +47,9 @@ three changes:
 
 and the system matrix is ``K u = B_x^T W_x C B_x u``. :class:`muFFTTO.domain.Discretization` applies these changes
 in its gradient operator, its transposed gradient operator and its quadrature weights. The system matrix, the
-right-hand side, stresses, energies and everything built from them therefore work on every grid; the material
-models never see the grid. The Green preconditioner keeps the operator of the regular grid (it must be the same in
+right-hand side, stresses, energies and everything built from them therefore work on every grid, for small and
+finite strain (the first Piola-Kirchhoff stress is pulled back like any flux); the material models never see the
+grid. The Green preconditioner keeps the operator of the regular grid (it must be the same in
 every pixel); the Jacobi diagonal is that of the physical ``K``.
 
 Conventions

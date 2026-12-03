@@ -9,6 +9,8 @@
   Green preconditioner is that of the regular grid;
 * set_grid_deformation: a new adapted grid is the regular grid, the grid can be moved again (and back), invalid
   grids leave the grid unchanged; the interface-fitted grids of grid_adaptation end to end;
+* finite strain (Neo-Hookean, first Piola-Kirchhoff stress): patch test, the tangent is the derivative of the
+  residual, Newton on the interface-fitted grid;
 * coordinates, two discretizations on one grid and unsupported operators;
 * CPU = GPU and serial = 2 MPI ranks.
 """
@@ -22,7 +24,7 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
-from muFFTTO import domain, grid_adaptation, grids, preconditioners, solvers
+from muFFTTO import domain, grid_adaptation, grids, material_models, preconditioners, solvers, solvers_nonlinear
 from muFFTTO.tensor_operations import to_host
 
 try:
@@ -415,6 +417,96 @@ def test_interface_fitted_grid_end_to_end(method):
     eigenvalues = np.linalg.eigvalsh(A_eff)
     assert eigenvalues.min() > 1 / (fraction / 10.0 + (1 - fraction) / 1.0)       # Reuss
     assert eigenvalues.max() < fraction * 10.0 + (1 - fraction) * 1.0               # Voigt
+
+
+# ---------------------------------------------------------------------------
+# finite strain: Neo-Hookean, first Piola-Kirchhoff stress P, full gradient
+# ---------------------------------------------------------------------------
+H_FINITE = np.array([[0.2, 0.1], [-0.05, -0.15]])          # macroscopic displacement gradient, F = I + H
+
+
+def neo_hookean(disc, lam, mu):
+    """Neo-Hookean material with the Lame parameters lam, mu: scalars or one value per pixel [x, y]."""
+    fields = []
+    for name, value in (('lam', lam), ('mu', mu)):
+        field = disc.get_quad_field_scalar(name=f'neo_hookean_{name}')
+        field.s[...] = np.asarray(value, dtype=float)        # broadcast over the quadrature points
+        fields.append(field)
+    return material_models.NeoHookean(disc, *fields)
+
+
+def neo_hookean_stress(F, lam, mu):
+    F_inv_T = np.linalg.inv(F).T
+    return lam * np.log(np.linalg.det(F)) * F_inv_T + mu * (F - F_inv_T)
+
+
+@pytest.mark.parametrize('element', ['linear_triangles', 'bilinear_rectangle'])
+def test_finite_strain_patch_test(element):
+    """Homogeneous Neo-Hookean material on a curved grid: F = I + H is exact (the residual vanishes to round-off)
+    and <P> = P(I + H)."""
+    disc = make_mapped('elasticity', element, (8, 6), smooth_map(SIZES[:2]))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        results = solvers_nonlinear.solve_finite_strain_newton_cg(disc, neo_hookean(disc, 2.0, 1.0), H_FINITE,
+                                                                  verbose=False)
+    assert results['newton_residuals_per_increment'][0][0] < 1e-14
+    F = np.eye(2) + H_FINITE
+    F_field = results['total_strain_field'].s
+    np.testing.assert_allclose(F_field, np.broadcast_to(F[:, :, None, None, None], F_field.shape), rtol=0, atol=1e-14)
+    P_mean = disc.integrate_over_cell_mugrid(results['stress_field']) / np.prod(SIZES[:2])
+    np.testing.assert_allclose(P_mean, neo_hookean_stress(F, 2.0, 1.0), rtol=0, atol=1e-14)
+
+
+def test_finite_strain_tangent_is_the_derivative_of_the_residual():
+    """On an adapted grid, K(u) v with the Neo-Hookean tangent is the derivative of the residual
+    r(u) = B_x^T W_x P(I + H + grad_x u) (central differences, error O(eps^2))."""
+    nb_pixels = (8, 6)
+    disc = make_mapped('elasticity', 'bilinear_rectangle', nb_pixels, smooth_map(SIZES[:2], seed=3))
+    rng = np.random.default_rng(14)
+    material = neo_hookean(disc, rng.uniform(0.5, 3.0, nb_pixels), rng.uniform(0.5, 2.0, nb_pixels))
+    E = disc.get_gradient_size_field(name='E')
+    disc.get_macro_gradient_field_mugrid(H_FINITE, E)
+    F, P = disc.get_gradient_size_field(name='F'), disc.get_gradient_size_field(name='P')
+    r = disc.get_unknown_size_field(name='r')
+
+    def residual(u):
+        disc.apply_gradient_operator_mugrid(u, F)
+        F.s[...] += E.s + np.eye(2)[:, :, None, None, None]
+        material.get_stress(F, P)
+        disc.apply_gradient_transposed_operator_mugrid(P, r, apply_weights=True)
+        return r.s.copy()
+
+    u, v, w = (disc.get_unknown_size_field(name=name) for name in ('u', 'v', 'w'))
+    u.s[...] = 0.02 * rng.normal(size=u.s.shape)
+    v.s[...] = rng.normal(size=v.s.shape)
+    residual(u)                                                         # F at u
+    A = disc.get_material_data_size_field_mugrid(name='A')
+    material.get_algorithmic_tangent(F, A)
+    Kv = disc.get_unknown_size_field(name='Kv')
+    disc.apply_system_matrix_mugrid(A, v, Kv, formulation='finite_strain')
+    eps = 1e-6
+    w.s[...] = u.s + eps * v.s
+    r_plus = residual(w)
+    w.s[...] = u.s - eps * v.s
+    derivative = (r_plus - residual(w)) / (2 * eps)
+    assert np.max(np.abs(derivative - Kv.s)) < 1e-8 * np.max(np.abs(Kv.s))
+
+
+def test_finite_strain_newton_on_interface_fitted_grid():
+    """Newton-CG with a stiff Neo-Hookean inclusion on the Zecevic grid converges quadratically."""
+    disc = make('elasticity', 'bilinear_rectangle', (16, 16), grid='adapted')
+    x, phase = grid_adaptation.zecevic(disc, geometry='circle_inclusion', verbose=False)
+    disc.grid.set_grid_deformation(x, phase=phase)
+    inclusion = disc.grid.phase == 0
+    material = neo_hookean(disc, np.where(inclusion, 5.8, 0.58), np.where(inclusion, 3.8, 0.38))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        results = solvers_nonlinear.solve_finite_strain_newton_cg(disc, material, 1.5 * H_FINITE, ninc=2,
+                                                                  cg_tol=1e-8, verbose=False)
+    for residuals in results['newton_residuals_per_increment']:
+        rho = np.asarray(residuals) / residuals[0]                      # relative residuals of the increment
+        assert len(rho) <= 7 and rho[-1] < 1e-8                         # converged within 6 Newton steps
+        assert rho[-1] < 100 * rho[-2] ** 2                             # quadratic: the tangent is consistent
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,8 @@ Unreleased
     the pixel phase of an interface-fitted grid for a discretization (computed on rank 0 and broadcast).
   - The gradient operator, its transpose, the interpolation transpose and the quadrature weights include the grid
     map (`grad_x = grad_X . F^-1`, `W_x = W J`), so the system matrix, right-hand side, stresses, energies and the
-    explicit-stress operators act on the physical grid. The macroscopic gradient is physical (`u = E . x + u~`).
+    explicit-stress operators act on the physical grid, for small and finite strain (Newton-CG converges
+    quadratically on adapted grids). The macroscopic gradient is physical (`u = E . x + u~`).
     Results on regular grids are bit-identical.
   - The Green preconditioner keeps the operator of the regular grid (`Discretization.regular_grid()`); the Jacobi
     and Green-Jacobi diagonal is that of the physical `K`.
