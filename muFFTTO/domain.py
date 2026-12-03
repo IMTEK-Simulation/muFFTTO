@@ -779,8 +779,8 @@ class Discretization:
         return constraints.boundary_constraints(self, prescribed=prescribed, name=name)
 
     def boundary_forces(self, tractions, name='boundary_forces'):
-        """The consistent nodal forces of constant tractions ``{face: t}`` on faces of the body, a field of the unknown
-        size (:func:`muFFTTO.constraints.boundary_forces`)."""
+        """The consistent nodal forces of tractions ``{face: t}`` on faces of the body (``t`` constant or a function of
+        the physical position), a field of the unknown size (:func:`muFFTTO.constraints.boundary_forces`)."""
         return constraints.boundary_forces(self, tractions, name=name)
 
     def get_nodal_points_coordinates_with_periodic_nodes(self):

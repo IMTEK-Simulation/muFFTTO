@@ -1369,9 +1369,11 @@ problem, but the fixed dofs become full grid planes, which the corrected Green
 inverts by FFT (§9.3).
 
 `disc.boundary_forces({face: t})` gives the consistent nodal forces of a
-constant traction $t$: every pixel face on the face of the body passes $t$
-times its area in equal parts to its corners (the trapezoid rule), so the
-forces sum to $t$ times the area of the face.
+traction $t$ (force per area), $f_a = \int N_a\, t\, dA$ over the face:
+for a constant traction on the regular grid every pixel face on the face of
+the body passes $t$ times its area in equal parts to its corners, so the
+forces sum to $t$ times the area of the face (§9.4: tractions that vary,
+faces of adapted grids).
 
 ### 9.3 The corrected Green preconditioner
 
@@ -1440,6 +1442,62 @@ Examples (`examples/boundary_conditions/`): a 2D cantilever (clamped line,
 FFT along it, against Timoshenko's beam theory), a 3D box clamped on all faces
 (inner PCG), a layer periodic in $x$ on a clamped substrate. Each prints the
 iterations of the projected and the corrected Green under refinement.
+
+### 9.4 Faces of adapted grids
+
+The faces are given by node indices (`face_node_mask`, `body_pixel_mask`), so
+the clamps hold on every grid. Where the nodes of a face are is up to the grid
+(§8): they may move within the face (a grid graded along it) or out of it (a
+bent or tilted surface; the body then has the shape of the moved grid).
+
+**Forces** are integrals over the physical face. The nodes of a face cut it
+into cells, segments in 2D and bilinear quadrilaterals in 3D (the faces of the
+elements with one node per pixel), and every node $a$ gets
+
+$$
+f_a = \int_\Gamma N_a\, t\, dA ,
+$$
+
+with $N_a$ linear (bilinear) on each cell and 1 at node $a$, integrated with 2
+Gauss points per direction: exact for a traction that is linear along a
+straight face. The traction is a constant or a function of the physical
+position, e.g. a pressure $p(x)$ on the top face:
+
+```python
+f = disc.boundary_forces({'top': lambda x: [0 * x[0], -p(x[0])]})
+```
+
+`constraints.face_nodes(disc, face)` gives the physical positions of the nodes
+of a face on every MPI rank (for plots, contact zones, pressures).
+
+**Sliding faces** fix the displacement along their axis, which is the normal
+only if the face is a plane normal to the axis. On an adapted grid
+`boundary_constraints` checks that the nodes of every sliding face stay in one
+such plane. Clamped and free faces may be curved. The void frame has to stay a
+valid grid ($J > 0$), but its shape does not matter: where a face moves out of
+its plane, move the frame with it.
+
+**The corrected Green** inverts the clamped reference problem of the regular
+grid (§9.3). Like `Green` (§8.5) it does not see the grid: the clamp is still
+inverted exactly, and the number of iterations grows with the distortion of
+the grid as for a periodic cell.
+
+**Contact by Dirichlet conditions.** A frictionless contact with a rigid
+obstacle prescribes the normal displacement at the nodes in contact. These are
+prescribed dofs on top of the clamps, one `NodalConstraints.from_mask(disc,
+mask, values)` for both; the corrected Green then holds the clamped planes and
+the contact dofs in its capacitance matrix (solved dense or by an inner CG, as
+not all fixed dofs lie on full planes). An active set finds the contact zone:
+release the nodes with a tensile reaction, add the nodes that penetrate the
+obstacle, until nothing changes. The reactions $K u$ at the nodes in contact are
+the contact forces
+(`examples/boundary_conditions/example_2D_hertz_contact_graded_grid.py`: a
+rigid cylinder on a layer, against Hertz).
+
+**Elements with several nodes per pixel** (biquadratic) are subparametric on an
+adapted grid: their further nodes lie on the bilinear map of the pixel (§8.3),
+so a curved face is a polygon with a kink at every vertex. Forces on their
+faces are not implemented.
 
 ## 10. Notation and array conventions
 

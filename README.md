@@ -122,6 +122,7 @@ The `examples/` directory contains working examples organized by topic:
 **Boundary Conditions** (`examples/boundary_conditions/`)
 - Bodies with clamped and free faces (`domain.Domain`): a 2D cantilever against beam theory, a 3D box clamped on all
   faces, a layer periodic in x on a clamped substrate; the projected and the corrected Green preconditioner
+- Hertz contact by Dirichlet conditions (an active set) on a grid graded towards the contact, against Hertz
 
 **Internal Contact** (`examples/internal_contact/`)
 - Contact mechanics and third-medium interaction problems

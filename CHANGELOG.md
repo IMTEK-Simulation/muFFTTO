@@ -97,6 +97,24 @@ Unreleased
     `test/test_boundaries.py` (the Domain API reproduces the hand-built cantilever, beam theory, exact inverse of the
     reference, spectrum bounded by 1, mesh independence, 2 MPI ranks, GPU).
   - Not yet: faces of adapted grids (`boundary_forces` raises), forces for elements with several nodes per pixel.
+    Faces of adapted grids followed in step B4 (below).
+
+* Faces of adapted grids, step B4 of the restructuring (`docs/theory.md` section 9.4).
+  - `boundary_forces` integrates over the physical face, where the nodes of the grid are: `f_a = int N_a t dA` over
+    the segments (2D) or bilinear quadrilaterals (3D) between the face nodes, 2 Gauss points per direction. A
+    traction is a constant or a function `t(x)` of the physical position. On the regular grid the forces of a constant
+    traction are those of B1 (to round-off).
+  - New `constraints.face_nodes(disc, face)`: the physical positions of the nodes of a face, gathered on every MPI
+    rank (the periodic axes of the face closed), and the local nodes on it.
+  - `boundary_constraints` checks on an adapted grid that every sliding face is still a plane normal to its axis
+    (its constraint fixes the axis component); clamped and free faces may be curved.
+  - `CorrectedGreen` works on adapted grids unchanged: it inverts the clamped reference problem of the regular grid
+    (as `Green`, it does not see the grid).
+  - Example `examples/boundary_conditions/example_2D_hertz_contact_graded_grid.py`: a rigid cylinder pressed into a
+    layer, the contact by Dirichlet conditions (active set) on a regular and a graded grid, against Hertz. Tests: forces
+    over bent and tilted faces (2D, 3D), patch test on distorted grids with sliding faces (Q1, P1, hexahedra), the
+    sliding-face check, the adapted cases in the serial = 2 ranks and CPU = GPU tests.
+  - Still not: forces for elements with several nodes per pixel (biquadratic).
 
 * Direct solution of (finite-strain) cell problems, serial:
   - `muFFTTO/direct_solvers.py`: symmetric sparse factorisation with the inertia (number of negative eigenvalues);

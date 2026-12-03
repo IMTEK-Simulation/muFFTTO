@@ -27,7 +27,10 @@ so this does not change the problem, but the fixed set becomes a set of full
 grid planes: the corrected Green preconditioner
 (:class:`muFFTTO.preconditioners.CorrectedGreen`) then solves its capacitance
 system by an FFT over the planes. :func:`boundary_forces` gives the consistent
-nodal forces of constant tractions on the faces.
+nodal forces of tractions on the faces, integrated over the physical face
+(on an adapted grid where its nodes are; :func:`face_nodes`). The faces are
+given by node indices, so the constraints hold on every grid; a sliding face
+must stay a plane normal to its axis.
 
 Efficiency
 ----------
@@ -37,6 +40,8 @@ touches the constrained dofs, so its cost is O(nb constrained dofs), not
 O(grid). On the GPU a single scatter kernel is used (CuPy fancy-index setitem
 launches several kernels, ~10x slower).
 """
+
+import itertools
 
 import numpy as np
 
@@ -339,6 +344,10 @@ def boundary_constraints(discretization, prescribed=None, name='boundary_constra
     temperature), a sliding face the component normal to it. Nodes shared by two faces (edges) take the value of the
     later face in the order left, right, bottom, top, back, front.
 
+    The fixed nodes are given by their indices, so the constraints hold on every grid. On an adapted grid a clamped
+    face may be curved, but a sliding face must stay a plane normal to its axis (its nodes move only within the
+    plane), else the fixed component is not the normal one: checked here, for the grid of this call.
+
     Parameters
     ----------
     discretization : muFFTTO.domain.Discretization
@@ -363,6 +372,8 @@ def boundary_constraints(discretization, prescribed=None, name='boundary_constra
             if face in prescribed:
                 raise ValueError(f'Face {face!r} is {kind!r}: it has no prescribed value')
             continue
+        if kind == 'sliding' and discretization.grid.is_adapted:
+            _check_planar(discretization, face)
         plane = face_node_mask(discretization, face, through_void=True)       # [n, x, y(, z)]
         components = list(range(shape[0])) if kind == 'clamped' else [domain.face_axis(face)[0]]
         value = np.broadcast_to(np.asarray(prescribed.get(face, 0.0), dtype=float), (len(components),))
@@ -372,53 +383,154 @@ def boundary_constraints(discretization, prescribed=None, name='boundary_constra
     return NodalConstraints.from_mask(discretization, constrained_mask=mask, prescribed_values=values, name=name)
 
 
-def boundary_forces(discretization, tractions, name='boundary_forces'):
-    """The consistent nodal forces of constant tractions on faces of the body, a field of the unknown size.
+def _check_planar(discretization, face):
+    """A sliding face fixes the displacement along its axis: on an adapted grid its nodes must stay in one plane
+    normal to the axis."""
+    x, _, _ = face_nodes(discretization, face)
+    axis, _ = discretization.domain.face_axis(face)
+    if np.ptp(x[axis]) > 1e-8 * discretization.pixel_size[axis]:
+        raise ValueError(f'The sliding face {face!r} is not a plane normal to axis {axis} on the adapted grid: its '
+                         'nodes may move only within the plane')
 
-    The traction ``t`` (force per area; conductivity: the normal flux into the body) acts on the face of the body,
-    of area ``A``; every pixel face on it passes ``t`` times its area in equal parts to its corners, so the forces
-    sum to ``t A``. Elements with one node per pixel on the regular grid.
+
+def boundary_forces(discretization, tractions, name='boundary_forces'):
+    """The consistent nodal forces of tractions on faces of the body, a field of the unknown size.
+
+    Every node ``a`` of a face gets ``f_a = int N_a t dA``, the integral over the physical face (on an adapted grid
+    the face where its nodes are, see :func:`face_nodes`). The face is cut into cells by its nodes (segments in 2D,
+    bilinear quadrilaterals in 3D), ``N_a`` is the linear (bilinear) function of the cell that is 1 at node ``a``,
+    and each cell is integrated with 2 Gauss points per direction: exact for a linear traction on a straight face.
+    A constant traction ``t`` gives forces that sum to ``t`` times the area of the face. Elements with one node per
+    pixel.
 
     Parameters
     ----------
     discretization : muFFTTO.domain.Discretization
         On a :class:`muFFTTO.domain.Domain`.
     tractions : dict
-        ``face: t``, ``t`` a vector of ``d`` components (elasticity) or a number (conductivity), on free or sliding
-        faces.
+        ``face: t`` on free or sliding faces; ``t`` the force per area (conductivity: the flux into the body), either
+        constant, a vector of ``d`` components (elasticity) or a number (conductivity), or a function ``t(x)`` of the
+        physical position ``x [dim, ...]`` (numpy) that returns the components (each a number or an array of the
+        shape of ``x[0]``).
     name : str, optional
         Name of the returned field (overwritten at every call with that name).
     """
     if discretization.nb_nodes_per_pixel != 1:
         raise NotImplementedError('boundary_forces: elements with one node per pixel')
-    if discretization.grid.is_adapted:
-        raise NotImplementedError('boundary_forces: the faces of an adapted grid are not implemented yet')
     domain = discretization.domain
+    xp = cupy if discretization.device == 'gpu' else np
     forces = discretization.get_unknown_size_field(name=name)
     forces.s[...] = 0.0
     nb_components = int(discretization.unknown_size[0])
-    position = _node_indices(discretization)[:, 0]                             # [dim, x, y(, z)], node n = 0
     for face, traction in tractions.items():
         kind = domain.boundaries[face]
         if kind not in ('free', 'sliding'):
             raise ValueError(f'Face {face!r} is {kind!r}: tractions act on free or sliding faces')
-        traction = np.broadcast_to(np.asarray(traction, dtype=float), (nb_components,))
-        axis, _ = domain.face_axis(face)
-        on_face = face_node_mask(discretization, face)[0]                       # [x, y(, z)]
-        area = np.where(on_face, 1.0, 0.0)                                     # the area of the face of every node
-        for other in range(discretization.domain_dimension):
-            if other == axis:
-                continue
-            h = discretization.pixel_size[other]
-            if other in domain.periodic_axes:
-                area = area * h
-            else:                                       # trapezoid: half a pixel at the edges of the face
-                lower = discretization.body_pixel_offset[other]
-                upper = lower + discretization.nb_body_pixels[other]
-                edge = (np.abs(position[other] - lower) < 1e-6) | (np.abs(position[other] - upper) < 1e-6)
-                area = area * np.where(edge, 0.5 * h, h)
-        xp = cupy if discretization.device == 'gpu' else np
+        x, on_face, place = face_nodes(discretization, face)
+        face_forces = _integrate_over_face_cells(x, traction, nb_components)        # [f, m_1(, m_2)]
+        for j, axis in enumerate(_tangential_axes(discretization, face)):
+            if axis in domain.periodic_axes:            # the first node, repeated at the end: one node
+                along = np.moveaxis(face_forces, j + 1, 0)
+                along[0] += along[-1]
+                face_forces = np.moveaxis(along[:-1], 0, j + 1)
+        local_forces = face_forces[(slice(None),) + place]                          # [f, local nodes of the face]
         for component in range(nb_components):
-            forces.s[component, 0] += xp.asarray(traction[component] * area)
+            forces.s[component, 0][xp.asarray(on_face)] += xp.asarray(local_forces[component])
     discretization.fft.communicate_ghosts(forces)
     return forces
+
+
+def _tangential_axes(discretization, face):
+    axis, _ = discretization.domain.face_axis(face)
+    return [other for other in range(discretization.domain_dimension) if other != axis]
+
+
+def face_nodes(discretization, face):
+    """The nodes of a face of the body, where they are: the whole face on every MPI rank (numpy).
+
+    Returns
+    -------
+    x : array ``[dim, m_1(, m_2)]``
+        The physical positions of the nodes of the face (on an adapted grid ``x = X + d``), as a grid over the
+        axes of the face in increasing order, so that the cells of the face lie between neighbouring entries. An axis
+        of the face that is periodic has all its ``N`` nodes and the first one again, one period further
+        (``m = N + 1``); an axis with faces of its own has the ``n + 1`` nodes of the ``n`` pixels of the body.
+    on_face : array of bool ``[x, y(, z)]``
+        The local nodes of the face (the first node of their pixel), as :func:`face_node_mask`.
+    place : tuple of int arrays
+        The place of every local node of the face in ``x``, in the order of ``on_face``: ``x[(slice(None),) +
+        place]`` are their positions.
+    """
+    disc = discretization
+    dim = disc.domain_dimension
+    on_face = face_node_mask(disc, face)[0]
+    index = np.asarray(to_host(disc.fft.icoords))[:, on_face]                         # [dim, k], global
+    position = np.asarray(to_host(disc.get_nodal_points_coordinates().s))[:, 0][:, on_face]
+    if disc.communicator.size > 1:
+        comm = disc.communicator.mpi4py_comm
+        all_index = np.concatenate(comm.allgather(index), axis=1)
+        all_position = np.concatenate(comm.allgather(position), axis=1)
+    else:
+        all_index, all_position = index, position
+    tangential = _tangential_axes(disc, face)
+    start, shape = [], []                                # the face as a grid over its axes
+    for axis in tangential:
+        if axis in disc.domain.periodic_axes:
+            start.append(0)
+            shape.append(disc.nb_of_pixels_global[axis] + 1)
+        else:
+            start.append(disc.body_pixel_offset[axis])
+            shape.append(disc.nb_body_pixels[axis] + 1)
+    x = np.full((dim,) + tuple(shape), np.nan)
+    x[(slice(None),) + tuple(all_index[axis] - s for axis, s in zip(tangential, start))] = all_position
+    for j, axis in enumerate(tangential):
+        if axis in disc.domain.periodic_axes:            # the first node again, one period further along the axis
+            period = np.zeros((dim,) + (1,) * (dim - 2))
+            period[axis] = disc.pixel_size[axis] * disc.nb_of_pixels_global[axis]
+            along = np.moveaxis(x, j + 1, 0)             # a view of x, [m_j, dim, ...]
+            along[-1] = along[0] + period
+    if np.isnan(x).any():
+        raise RuntimeError(f'face_nodes: nodes of face {face!r} are missing')
+    place = tuple(index[axis] - s for axis, s in zip(tangential, start))
+    return x, on_face, place
+
+
+GAUSS_POINTS_01 = ((1 - 1 / np.sqrt(3)) / 2, (1 + 1 / np.sqrt(3)) / 2)    # 2-point Gauss on [0, 1], weights 1/2
+
+
+def _integrate_over_face_cells(x, traction, nb_components):
+    """``f_a = sum over the cells of int N_a t dA`` for the nodes ``x [dim, m_1(, m_2)]`` of a face, whose cells lie
+    between neighbouring nodes; returns ``[nb_components, m_1(, m_2)]``.
+
+    A cell with the corners ``x_e`` (``e`` in ``{0, 1}^k``, ``k`` = 1 or 2 the dimension of the face) is the image of
+    the unit square (segment) ``xi`` under ``x(xi) = sum_e N_e(xi) x_e`` with the multilinear ``N_e``; its area
+    element is ``|dx/dxi|`` (2D) or ``|dx/dxi_1 x dx/dxi_2|`` (3D)."""
+    k = x.ndim - 1
+    cells = tuple(m - 1 for m in x.shape[1:])
+    corners = list(itertools.product((0, 1), repeat=k))
+    at_corner = {e: tuple(slice(o, o + n) for o, n in zip(e, cells)) for e in corners}   # cells -> corner e
+    corner_x = {e: x[(slice(None),) + at_corner[e]] for e in corners}                     # [dim, cells]
+    forces = np.zeros((nb_components,) + x.shape[1:])
+    for xi in itertools.product(GAUSS_POINTS_01, repeat=k):
+        N = {e: np.prod([xi[j] if e[j] else 1 - xi[j] for j in range(k)]) for e in corners}
+        dN = {e: [np.prod([(1.0 if e[j] else -1.0) if j == i else (xi[j] if e[j] else 1 - xi[j]) for j in range(k)])
+                  for i in range(k)] for e in corners}
+        point = sum(N[e] * corner_x[e] for e in corners)                                  # [dim, cells]
+        tangents = [sum(dN[e][i] * corner_x[e] for e in corners) for i in range(k)]
+        if k == 1:
+            area_element = np.linalg.norm(tangents[0], axis=0)
+        else:
+            area_element = np.linalg.norm(np.cross(tangents[0], tangents[1], axis=0), axis=0)
+        t = _traction_values(traction, point, nb_components)                              # [f, cells]
+        for e in corners:
+            forces[(slice(None),) + at_corner[e]] += 0.5 ** k * N[e] * area_element * t
+    return forces
+
+
+def _traction_values(traction, points, nb_components):
+    """The traction (constant or a function of the position) at the points ``[dim, ...]``, ``[nb_components, ...]``."""
+    value = traction(points) if callable(traction) else traction
+    components = [value] if nb_components == 1 else value
+    if np.isscalar(components) or len(components) != nb_components:
+        raise ValueError(f'A traction needs {nb_components} components')
+    return np.stack([np.broadcast_to(np.asarray(c, dtype=float), points.shape[1:]) for c in components])

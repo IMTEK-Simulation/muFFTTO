@@ -33,10 +33,25 @@ def isotropic(dim, E=1.0, poisson=0.3):
 
 
 def body_discretization(size, boundaries, nb_pixels, problem='elasticity', void_thickness=0.1, element=None,
-                        device='cpu'):
+                        device='cpu', grid='regular'):
     body = domain.Domain(size, problem, boundaries=boundaries, void_thickness=void_thickness)
     return domain.Discretization(body, nb_of_pixels_global=nb_pixels, device=device,
-                                 element_type=element or ELEMENT[len(size)])
+                                 element_type=element or ELEMENT[len(size)], grid=grid)
+
+
+def distort_keeping_faces_planar(disc, amplitude=0.25):
+    """Move the nodes of an adapted grid smoothly: inside the body in every direction, on a face only within the face
+    (the component normal to it is zero there); the frame moves with the faces. Returns the vertex coordinates."""
+    X = disc.grid.regular_vertex_coordinates()
+    dim = disc.domain_dimension
+    shape = (dim,) + (1,) * dim
+    size = np.reshape(disc.domain.domain_size, shape)
+    s = np.clip((X - np.reshape(disc.body_origin, shape)) / size, 0.0, 1.0)     # position in the body, 0..1
+    x = X.copy()
+    for axis in range(dim):
+        bulge = np.prod([1 + 0.5 * np.cos(np.pi * s[other]) for other in range(dim) if other != axis], axis=0)
+        x[axis] += amplitude * size[axis, 0] / np.pi * np.sin(np.pi * s[axis]) * bulge
+    return x
 
 
 def solid_material(disc, C, scale=None):
@@ -358,28 +373,124 @@ def test_corrected_green_rejects_bad_input():
 
 
 # ---------------------------------------------------------------------------
+# faces of adapted grids
+# ---------------------------------------------------------------------------
+def test_forces_on_an_adapted_grid_integrate_over_the_physical_face():
+    """2D: the top face graded along itself (planar) and then bent (a parabola); a linear traction t(x) is integrated
+    exactly over the segments between the moved nodes."""
+    size, nb = [1.0, 0.5], (16, 8)
+    disc = body_discretization(size, {'bottom': 'clamped', 'top': 'free'}, nb, grid='adapted', void_thickness=0.1)
+    X = disc.grid.regular_vertex_coordinates()
+    x = X.copy()
+    x[0] += 0.08 * np.sin(2 * np.pi * X[0])                                 # graded along the face (periodic in x)
+    top, end = disc.body_origin[1] + size[1], disc.cell.domain_size[1]
+    ramp = np.where(X[1] > top - 1e-9, (end - X[1]) / (end - top), 0.0)    # 1 on the top face, 0 one period up
+    for bend in (0.0, 0.3):
+        x[1] = X[1] + ramp * bend * (x[0] - 0.5) ** 2                       # the top face bent, the frame follows
+        disc.grid.set_grid_deformation(x)
+        forces = disc.boundary_forces({'top': lambda p: [0.0 * p[0], 1.0 + 2.0 * p[0]]})
+        face, _, _ = constraints.face_nodes(disc, 'top')                     # [2, 17]: the periodic node repeated
+        segment = np.linalg.norm(np.diff(face, axis=1), axis=0)
+        midpoint = 0.5 * (face[:, 1:] + face[:, :-1])
+        expected = np.sum((1.0 + 2.0 * midpoint[0]) * segment)               # exact: t linear along each segment
+        assert global_sum(disc, forces.s[1]) == pytest.approx(expected, rel=1e-12)
+        assert global_sum(disc, forces.s[0]) == pytest.approx(0.0, abs=1e-14)
+        if bend == 0.0:
+            np.testing.assert_allclose(np.sum(segment), size[0], rtol=1e-12)  # planar: the length of the face
+
+
+def test_forces_on_a_tilted_face_of_a_3d_adapted_grid():
+    """3D: the top face tilted (its nodes moved normal to it, linearly in x) and graded within it: the forces of a
+    constant traction sum to t times the area of the tilted face, A sqrt(1 + c^2)."""
+    size, nb, c = [0.6, 0.4, 0.5], (6, 4, 5), 0.1
+    disc = body_discretization(size, {'bottom': 'clamped', 'top': 'free', 'left': 'free', 'back': 'free'}, nb,
+                               grid='adapted', void_thickness=0.2)
+    X = disc.grid.regular_vertex_coordinates()
+    x = distort_keeping_faces_planar(disc, amplitude=0.2)
+    origin = disc.body_origin
+    top, end = origin[1] + size[1], disc.cell.domain_size[1]
+    ramp = np.where(X[1] > top - 1e-9, (end - X[1]) / (end - top), 0.0)    # 1 on the top face, 0 one period up
+    x[1] += ramp * c * (x[0] - origin[0])                                     # the top face tilted
+    disc.grid.set_grid_deformation(x)
+    forces = disc.boundary_forces({'top': [0.0, -2.0, 0.5]})
+    area = size[0] * size[2] * np.sqrt(1 + c ** 2)
+    np.testing.assert_allclose([global_sum(disc, forces.s[k]) for k in range(3)], [0.0, -2.0 * area, 0.5 * area],
+                               rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize('dim, element', [(2, 'bilinear_rectangle'), (2, 'linear_triangles'),
+                                          (3, 'trilinear_hexahedron')])
+def test_patch_test_on_an_adapted_grid_with_faces(dim, element):
+    """Uniaxial tension of a block (left, bottom (and back) faces sliding, a traction on the right face) on a distorted
+    grid whose faces stay planar: the stress is t e_x e_x in every element of the body."""
+    size, nb = ([1.0, 0.6], (10, 6)) if dim == 2 else ([1.0, 0.6, 0.4], (5, 3, 2))
+    boundaries = {'left': 'sliding', 'bottom': 'sliding'} | ({'back': 'sliding'} if dim == 3 else {})
+    disc = body_discretization(size, boundaries, nb, element=element, grid='adapted', void_thickness=0.2)
+    disc.grid.set_grid_deformation(distort_keeping_faces_planar(disc))
+    assert disc.grid.min_J < 0.9                                              # the grid has moved
+    C, t = isotropic(dim), 1e-3
+    traction = np.zeros(dim)
+    traction[0] = t
+    u, its, M = solve(disc, solid_material(disc, C), C, disc.boundary_constraints(),
+                      disc.boundary_forces({'right': traction}), tol=1e-11)
+    strain = disc.get_gradient_size_field(name='strain')
+    disc.apply_gradient_operator_symmetrized_mugrid(u, strain)
+    stress = np.einsum('ijkl,klq...->ijq...', C, to_host(strain.s))[..., disc.body_pixel_mask()]
+    expected = np.zeros((dim, dim, 1, 1))
+    expected[0, 0] = t
+    np.testing.assert_allclose(stress, np.broadcast_to(expected, stress.shape), rtol=0, atol=1e-7 * t)
+
+
+def test_sliding_faces_must_stay_planar_on_an_adapted_grid():
+    disc = body_discretization([1.0, 0.5], {'bottom': 'sliding', 'top': 'clamped'}, (8, 4), grid='adapted')
+    X = disc.grid.regular_vertex_coordinates()
+    disc.grid.set_grid_deformation(distort_keeping_faces_planar(disc))
+    disc.boundary_constraints()                                               # moved within the faces: fine
+    x = distort_keeping_faces_planar(disc)
+    top = disc.body_origin[1] + 0.5
+    x[1] += np.where(np.isclose(X[1], top), 0.01 * np.sin(2 * np.pi * X[0]), 0.0)      # the clamped face bent
+    disc.grid.set_grid_deformation(x)
+    disc.boundary_constraints()                                               # a clamped face may be curved
+    x[1] += np.where(np.isclose(X[1], disc.body_origin[1]), 0.01 * np.sin(2 * np.pi * X[0]), 0.0)  # the sliding one
+    disc.grid.set_grid_deformation(x)
+    with pytest.raises(ValueError, match='sliding face .bottom. is not a plane'):
+        disc.boundary_constraints()
+
+
+# ---------------------------------------------------------------------------
 # CPU = GPU, serial = MPI
 # ---------------------------------------------------------------------------
 CASES = [(2, {'left': 'clamped', 'bottom': 'free'}, 'auto'), (2, {'left': 'clamped', 'bottom': 'clamped'}, 'auto'),
          (2, {'left': 'clamped', 'bottom': 'free'}, 'dense'), (2, {'left': 'clamped', 'bottom': 'free'}, 'cg'),
          (3, {'left': 'clamped', 'bottom': 'free', 'back': 'free'}, 'auto'),
-         (3, {'left': 'clamped', 'bottom': 'clamped', 'back': 'free'}, 'auto')]
+         (3, {'left': 'clamped', 'bottom': 'clamped', 'back': 'free'}, 'auto'),
+         (2, {'left': 'clamped', 'bottom': 'free'}, 'adapted'),
+         (3, {'left': 'clamped', 'bottom': 'sliding'}, 'adapted')]
 
 
 def compute_reference_values(device='cpu'):
     """Iterations and compliance of the corrected Green on cantilevers and boxes with a heterogeneous body (a function
-    of the global position: the same numbers on any number of ranks)."""
+    of the global position: the same numbers on any number of ranks); 'adapted': on a distorted grid, with a traction
+    that depends on the position."""
     values = {}
     for dim, boundaries, solver in CASES:
         size = [1.0, 0.4, 0.3][:dim]
+        grid = 'adapted' if solver == 'adapted' else 'regular'
         disc = body_discretization(size, boundaries, tuple(int(round(L * (40 if dim == 2 else 13))) for L in size),
-                                   device=device)
+                                   device=device, grid=grid)
+        if grid == 'adapted':
+            disc.grid.set_grid_deformation(distort_keeping_faces_planar(disc))
         C = isotropic(dim)
         material = solid_material(disc, C, scale=lambda X: 1.0 + 0.5 * np.sin(2 * np.pi * X[0]))
-        traction = np.zeros(dim)
-        traction[1] = -1e-3
+        if grid == 'adapted':
+            def traction(p):
+                return [0.0 * p[0], -1e-3 * (1.0 + p[1])] + [0.0 * p[0]] * (dim - 2)
+        else:
+            traction = np.zeros(dim)
+            traction[1] = -1e-3
         forces = disc.boundary_forces({'right': traction})
-        u, its, M = solve(disc, material, C, disc.boundary_constraints(), forces, solver=solver)
+        u, its, M = solve(disc, material, C, disc.boundary_constraints(), forces,
+                          solver='auto' if grid == 'adapted' else solver)
         values[f'{dim}D {sorted(boundaries.items())} {solver}'] = [its, global_sum(disc, forces.s * u.s)]
     return values
 
