@@ -1,3 +1,20 @@
+"""
+A plate with a pressurized square hole, a free body.
+
+The plate (1 x 1, plane strain, E = 1, nu = 0.2) is a body with faces (domain.Domain) whose four faces are free:
+muFFTTO computes on a periodic cell and surrounds the plate with a void frame (zero stiffness), so it does not touch its
+periodic images. The square hole in its centre (0.5 x 0.5) is filled with a fluid of pressure p.
+
+The fluid acts on the plate as the stress sigma = -p I in the hole: the right-hand side of that stress,
+-B^T W sigma = int_hole B^T p I = int_(boundary of the hole) N p n, gives the consistent nodal forces on the boundary
+of the hole (no need to find boundary nodes or normals).
+
+No face is clamped: the pressure has no net force and no moment, so the problem is solvable, and CG with the Green
+preconditioner finds the displacement up to a rigid-body motion.
+
+Check, the average-stress theorem for a free body: int_plate sigma dx = p |hole| I, so the mean stress over the plate is
+p |hole| / |plate| I = 0.025 I.
+"""
 import sys
 import os
 
@@ -9,12 +26,10 @@ from mpi4py import MPI
 
 from muGrid import Solvers
 
-from muFFTTO import constraints
 from muFFTTO import domain
-from muFFTTO import microstructure_library
 from muFFTTO import material_models
+from muFFTTO import preconditioners
 from muFFTTO import tensor_operations
-from muFFTTO import visualization_utils
 
 device = os.environ.get('DEVICE', 'cpu')  # 'cpu' or 'gpu'
 if device == 'gpu':
@@ -22,67 +37,33 @@ if device == 'gpu':
 else:
     xp = np
 
-problem_type = 'elasticity'
-discretization_type = 'finite_element'
-element_type = 'bilinear_rectangle'  # 'biquadratic_rectangle'#'linear_triangles'
-formulation = 'small_strain'
+plate_size = 1.0
+N = 256                       # pixels of the plate per direction
+void_pressure = 0.1           # p
 
-domain_size = [1, 1]
-number_of_pixels = (512,512)
-
-my_cell = domain.PeriodicUnitCell(domain_size=domain_size,
-                                  problem_type=problem_type)
-
-discretization = domain.Discretization(cell=my_cell,
-                                       nb_of_pixels_global=number_of_pixels,
-                                       discretization_type=discretization_type,
-                                       element_type=element_type,
+plate = domain.Domain([plate_size, plate_size], 'elasticity', void_thickness=plate_size / 64,
+                      boundaries={'left': 'free', 'right': 'free', 'bottom': 'free', 'top': 'free'})
+discretization = domain.Discretization(plate, nb_of_pixels_global=(N, N), element_type='bilinear_rectangle',
                                        device=device)
+dim = discretization.domain_dimension
 start_time = time.time()
 print(f'{MPI.COMM_WORLD.rank:6} {MPI.COMM_WORLD.size:6} {str(discretization.fft.nb_domain_grid_pts):>15} '
       f'{str(discretization.fft.nb_subdomain_grid_pts):>15} {str(discretization.fft.subdomain_locations):>15}')
 
-# material distribution
-geometry_ID = 'square_inclusion'
+# the hole: pixels of the plate (by their GLOBAL index in the plate, MPI-safe) in its central square
+ix, iy = (np.asarray(i) - offset for i, offset in zip(discretization.fft.icoords, discretization.body_pixel_offset))
+hole_host = (ix >= N // 4) & (ix < 3 * N // 4) & (iy >= N // 4) & (iy < 3 * N // 4)
+solid_host = discretization.body_pixel_mask() & ~hole_host
+hole, solid = xp.asarray(hole_host), xp.asarray(solid_host)
 
-phase_field = discretization.get_scalar_field(name='phase_field')
-phase_field.s[0, 0] = xp.asarray(microstructure_library.get_geometry(nb_voxels=discretization.nb_of_pixels,
-                                                                     microstructure_name=geometry_ID,
-                                                                     coordinates=tensor_operations.to_host(
-                                                                         discretization.fft.coords)))
-matrix_mask = phase_field.s[0, 0] > 0
-inc_mask = phase_field.s[0, 0] == 0
-
-# pixels on the boundary of the whole domain (MPI-safe); choose any of 'left', 'right', 'bottom', 'top'
-vacuum_thickness = 8
-domain_boundary_mask = discretization.get_domain_boundary_pixel_mask(boundaries=['left',
-                                                                                 'right',
-                                                                                 'bottom',
-                                                                                 'top'
-                                                                                 ],
-                                                                     width=vacuum_thickness)
-
-# initialize material data
-
-mat_contrast = 0  # inclusion = void (0 is fine as long as no force acts on nodes touching only void pixels)
-mat_contrast_2 = 1  # matrix
-boundary_contrast = 0  # pixels on the domain boundary
-
+# material: the plate, zero stiffness in the hole and in the void frame
 lam, mu = material_models.get_lame_parameters(E=1, poisson=0.2)
-
 lam_11qxyz = discretization.get_quad_field_scalar(name='lam_first_lame')
 mu_11qxyz = discretization.get_quad_field_scalar(name='mu_second_lame')
-
-# apply material distribution
-lam_11qxyz.s[..., matrix_mask] = mat_contrast_2 * lam
-lam_11qxyz.s[..., inc_mask] = mat_contrast * lam
-
-mu_11qxyz.s[..., matrix_mask] = mat_contrast_2 * mu
-mu_11qxyz.s[..., inc_mask] = mat_contrast * mu
-
-# domain boundary last, so it overrides matrix / inclusion there
-lam_11qxyz.s[..., domain_boundary_mask] = boundary_contrast * lam
-mu_11qxyz.s[..., domain_boundary_mask] = boundary_contrast * mu
+lam_11qxyz.s[...] = 0
+mu_11qxyz.s[...] = 0
+lam_11qxyz.s[..., solid] = lam
+mu_11qxyz.s[..., solid] = mu
 
 material = material_models.LinearElastic(discretization=discretization,
                                          lam_1qxyz=lam_11qxyz,
@@ -90,161 +71,93 @@ material = material_models.LinearElastic(discretization=discretization,
                                          name='linear_isotropic_elasticity')
 
 
-# P = projection onto constrained nodes, Q = I - P onto free nodes (François notation)
-# Mark the constrained dofs in a displacement-sized field: 1 = constrained, 0 = free.
-# Select nodes by their GLOBAL pixel index (fft.icoords), not by slicing .s:
-# under MPI, .s holds only the local subdomain, so .s[..., 4:10, 4:10] would mark different nodes on every rank.
-ix, iy = discretization.fft.icoords  # global pixel indices of the nodes of this rank
-block = xp.asarray((ix >= vacuum_thickness) & (ix < vacuum_thickness) & (iy >= 0) & (iy < number_of_pixels[1]/2))  # nodes x, y in 4:10
-
-constrained_dofs_field = discretization.get_displacement_sized_field(name='constrained_dofs_field')
-constrained_dofs_field.s[:, 0, block] = 1  # both components u_x, u_y (use [0, 0, block] for u_x only)
-
-# prescribed displacement u_D; only the values at constrained dofs are used
-prescribed_displacement = discretization.get_displacement_sized_field(name='prescribed_displacement')
-prescribed_displacement.s[:, 0, block] = 0.0
-# True : prescribed_displacement is the TOTAL displacement E.x + u_fluctuation -> nodes fixed in space
-#        (the macro gradient is cancelled there; no longer a pure homogenization problem)
-# False: prescribed_displacement is the displacement fluctuation -> nodes follow the macro deformation E.x
-fix_total_displacement = False
-
-# from_mask reads the two fields once and stores the indices of the constrained dofs,
-# so applying Q later costs O(nb constrained dofs), not O(grid)
-nodal_constraints = constraints.NodalConstraints.from_mask(discretization,
-                                                           constrained_mask=constrained_dofs_field,
-                                                           prescribed_values=prescribed_displacement)
-
-
 def K_fun(x, Ax):
     discretization.apply_system_matrix_mugrid_explicit_stress(constitutive=material.get_stress,
                                                               input_field_inxyz=x,
                                                               output_field_inxyz=Ax,
                                                               formulation='small_strain')
-    discretization.fft.communicate_ghosts(Ax)
 
 
-# preconditioner
-elastic_C_ref = material_models.get_elastic_tensor_from_lame(dim=discretization.domain_dimension,
-                                                             lam=lam,
-                                                             mu=mu)
-preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=elastic_C_ref)
+# Green preconditioner: the inverse of the stiffness of the plate material, block-diagonal in Fourier space
+elastic_C_ref = material_models.get_elastic_tensor_from_lame(dim=dim, lam=lam, mu=mu)
+preconditioner = preconditioners.Green(discretization, elastic_C_ref)
 
 
-def M_fun(x, Px):
-    """
-    Function to compute the product of the Preconditioner matrix with a vector.
-    The Preconditioner is represented by the convolution operator.
-    """
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
+# the forces of the fluid: the right-hand side of the stress -p I in the hole
+def fluid_stress(gradient_ijqxyz, stress_ijqxyz):
+    stress_ijqxyz.s[...] = 0
+    for d in range(dim):
+        stress_ijqxyz.s[d, d][:, hole] = -void_pressure
 
 
-# Allocate fields
-macro_gradient_field = discretization.get_gradient_size_field(name='macro_gradient_field')
+zero_gradient = discretization.get_gradient_size_field(name='zero_gradient')
+zero_gradient.s[...] = 0
 rhs_field = discretization.get_unknown_size_field(name='rhs_field')
+discretization.get_rhs_explicit_stress_mugrid(stress_function=fluid_stress, gradient_field_ijqxyz=zero_gradient,
+                                              rhs_inxyz=rhs_field)
 solution_field = discretization.get_unknown_size_field(name='solution')
 
 
 def callback(iteration, fields):
-    """
-    Callback function to print the current solution, residual, and search direction.
-    """
-    norm_of_rr = fields['rr']
     if discretization.communicator.rank == 0:
-        print(f"{iteration:5} norm of residual = {norm_of_rr:.5}")
+        print(f"{iteration:5} norm of residual = {fields['rr']:.5}")
 
-
-dim = discretization.domain_dimension
-# set macroscopic gradient
-macro_gradient_ij = np.zeros([dim, dim])  # E = 0: the cell is loaded only by the pressure in the void
-# Set up right hand side
-discretization.get_macro_gradient_field_mugrid(macro_gradient_ij=macro_gradient_ij,
-                                               macro_gradient_field_ijqxyz=macro_gradient_field)
-# Solve mechanical equilibrium constrain
-discretization.get_rhs_explicit_stress_mugrid(stress_function=material.get_stress,
-                                              gradient_field_ijqxyz=macro_gradient_field,
-                                              rhs_inxyz=rhs_field)
-
-# imposed forces: pressure p in the void, acting on the void boundary from inside.
-# The void is treated as a fluid with stress sigma = -p I; get_rhs_explicit_stress_mugrid gives
-# -B^T W sigma = int_void B^T p I = int_boundary N p n -> consistent nodal forces on the void boundary
-# (sum to zero, no need to find boundary nodes or normals)
-void_pressure = 0.1
-
-
-def void_pressure_stress(gradient_ijqxyz, stress_ijqxyz):
-    stress_ijqxyz.s[...] = 0
-    for d in range(dim):
-        stress_ijqxyz.s[d, d][:, inc_mask] = -void_pressure
-
-
-pressure_force_field = discretization.get_unknown_size_field(name='pressure_force_field')
-discretization.get_rhs_explicit_stress_mugrid(stress_function=void_pressure_stress,
-                                              gradient_field_ijqxyz=macro_gradient_field,
-                                              rhs_inxyz=pressure_force_field)
-rhs_field.s[...] += pressure_force_field.s
-
-if fix_total_displacement:
-    # u_D = u_total - E.x on the constrained dofs (call again whenever the macro gradient changes)
-    nodal_constraints.set_prescribed_total_displacement(prescribed_displacement, macro_gradient_ij)
-# right-hand side with constraints: Q(b) - Q K P(u_D)
-nodal_constraints.apply_to_rhs(rhs_field, K_fun)
 
 Solvers.conjugate_gradients(
     comm=discretization.communicator,
     fc=discretization.field_collection,
-    hessp=nodal_constraints.project_operator(K_fun),  # linear operator Q K Q
-    b=rhs_field,  # right-hand side
+    hessp=K_fun,
+    b=rhs_field,
     x=solution_field,
-    prec=nodal_constraints.project_preconditioner(M_fun),  # preconditioner Q M Q
+    prec=preconditioner.apply,
     rtol=1e-6,
     maxiter=2000,
     callback=callback)
 
-# full displacement fluctuation u = Q(u) + P(u_D)
-nodal_constraints.impose_prescribed_values(solution_field)
-
-if discretization.communicator.size == 1:
-    # Plot the first two components of the solution field
-    try:
-        x_plot_ixyz = visualization_utils.get_deformed_grid_coords_two_dim(discretization,
-                                                                           macro_gradient_ij=macro_gradient_ij,
-                                                                           displacement_fluctuation=solution_field)
-
-        # visualization_utils.plot_field_on_grid(
-        #     coordinates_for_plot=x_plot_ixyz,
-        #     field_to_plot=solution_field.s[0, 0],
-        #     name = fr'$\tilde{{u}}_{{x}}$   ')
-        # visualization_utils.plot_field_on_grid(
-        #     coordinates_for_plot=x_plot_ixyz,
-        #     field_to_plot=solution_field.s[1, 0],
-        #     name=fr'$\tilde{{u}}_{{y}}$   ')
-        # draw only pixels with nonzero stiffness: nodes touching only zero-stiffness pixels (void interior,
-        # the cut domain boundary) have undefined displacements, and the periodic copy nodes added by
-        # get_deformed_grid_coords_two_dim repeat those of the (undefined) seam nodes x = 0, y = 0
-        visualization_utils.plot_field_on_grid(
-            coordinates_for_plot=x_plot_ixyz,
-            field_to_plot=tensor_operations.to_host(matrix_mask),
-            name='deformed solid',
-            pixel_mask=tensor_operations.to_host(mu_11qxyz.s[0, 0, 0] > 0))
-    except:
-        print(f"Plotting failed:  ")
 # ----------------------------------------------------------------------
-# average stress in the solid, int sigma(u) dx / |cell| (without the pressure -p I of the fluid in the void)
-average_stress_ij = discretization.get_homogenized_stress_mugrid_explicit_stress(
+# the average-stress theorem: int_plate sigma dx = p |hole| I (the stress of the solid, without the fluid)
+cell_average_stress = discretization.get_homogenized_stress_mugrid_explicit_stress(
     constitutive=material.get_stress,
     displacement_field_inxyz=solution_field,
-    macro_gradient_field_ijqxyz=macro_gradient_field,
+    macro_gradient_field_ijqxyz=zero_gradient,
     formulation='small_strain')
+cell_area = float(np.prod(discretization.cell.domain_size))
+hole_area = (plate_size / 2) ** 2
+plate_average_stress = np.asarray(cell_average_stress) * cell_area / plate_size ** 2
 
 if MPI.COMM_WORLD.rank == 0:
-    print(
-        "Average stress =\n" +
-        np.array2string(np.asarray(average_stress_ij),
-                        formatter={'float_kind': lambda x: f"{x:0.8f}"})
-    )
-end_time = time.time()
-elapsed_time = end_time - start_time
-print("Elapsed time: ", elapsed_time)
+    print('mean stress over the plate =\n' +
+          np.array2string(plate_average_stress, formatter={'float_kind': lambda x: f"{x:0.8f}"}))
+    print(f'p |hole| / |plate| = {void_pressure * hole_area / plate_size ** 2:.8f}')
+
+if discretization.communicator.size == 1:
+    import matplotlib.pyplot as plt
+
+    from muFFTTO import visualization_utils
+
+    # the deformed plate, displacement x scale, coloured by the mean stress (sigma_xx + sigma_yy) / 2
+    strain_field = discretization.get_gradient_size_field(name='strain_field')
+    stress_field = discretization.get_gradient_size_field(name='stress_field')
+    discretization.apply_gradient_operator_symmetrized_mugrid(u_inxyz=solution_field, grad_u_ijqxyz=strain_field)
+    material.get_stress(strain_field, stress_field)
+    mean_stress = tensor_operations.to_host(stress_field.s[0, 0] + stress_field.s[1, 1]).mean(axis=0) / 2
+    x = visualization_utils.get_grid_coords_two_dim(discretization, physical_coordinates=True)
+    x_deformed = visualization_utils.get_deformed_grid_coords_two_dim(discretization, np.zeros((2, 2)),
+                                                                      solution_field, physical_coordinates=True)
+    scale = 0.05 * plate_size / np.abs(tensor_operations.to_host(solution_field.s)[:, 0][:, solid_host]).max()
+    x_plot = x + scale * (x_deformed - x)
+    fig, ax = plt.subplots(figsize=(5.5, 4.5))
+    limit = np.percentile(np.abs(mean_stress[solid_host]), 99)       # the corners of the hole are singular
+    mesh = ax.pcolormesh(x_plot[0], x_plot[1], np.ma.masked_where(~solid_host, mean_stress), cmap='coolwarm',
+                         shading='flat', vmin=-limit, vmax=limit)
+    ax.set_aspect('equal')
+    ax.set_title(f'pressurized hole, displacement x{scale:.3g}, $(\\sigma_{{xx}} + \\sigma_{{yy}}) / 2$')
+    fig.colorbar(mesh, ax=ax)
+    fig.tight_layout()
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'figures',
+                          os.path.splitext(os.path.basename(__file__))[0])
+    os.makedirs(folder, exist_ok=True)
+    fig.savefig(os.path.join(folder, 'internal_pressure.png'), dpi=150)
+    print(f'figure: {os.path.join(folder, "internal_pressure.png")}')
+
+print("Elapsed time: ", time.time() - start_time)

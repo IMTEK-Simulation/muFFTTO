@@ -112,6 +112,16 @@ Unreleased
     grips (Dirichlet conditions, corrected Green). The two scripts have the same structure.
   - `docs/examples/boundary_conditions.md` (the page of `examples/boundary_conditions/`); the pages of internal
     contact and phase-field fracture describe the new examples.
+  - Every example builds the Green preconditioner with `preconditioners.Green(disc, C_ref)` and passes
+    `prec=preconditioner.apply`, instead of `get_preconditioner_Green_mugrid` and a wrapper around
+    `apply_preconditioner_mugrid` (the same operator; results equal up to round-off, `docs/examples` and
+    `docs/theory.md` section 5.6 updated). The Green-Jacobi and dual preconditioners of the comparison examples
+    stay written out.
+  - `examples/homogenization/constrained_nodes/`: the clamped beam (2D) and the twisted beam (3D) are bodies with
+    faces (`Domain`, `boundary_constraints`, `boundary_forces`, `CorrectedGreen`) instead of hand-built masks and
+    nodal forces; same deflection and twist. The plate with a pressurized hole is a free body (its constraint mask
+    was empty) and checks the average-stress theorem. The periodic example with constrained nodes keeps
+    `NodalConstraints` by hand.
 
 * Grid adaptation, materials and the finite-strain TO example (2026-12-03, `docs/known_issues.md` "Fixed"):
   - `grid_adaptation`: rectangular grids of square pixels (`adapt_grid(..., cell=, fixed_components=)`); on a body

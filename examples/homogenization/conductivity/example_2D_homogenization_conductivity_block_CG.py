@@ -9,6 +9,7 @@ import time
 from muGrid import Solvers
 
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import microstructure_library
 from muFFTTO import solvers
 
@@ -71,18 +72,8 @@ def K_fun(x, Ax):
     discretization.fft.communicate_ghosts(Ax)
 
 
-preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=conductivity_C_1)
-
-
-def M_fun(x, Px):
-    """
-    Function to compute the product of the Preconditioner matrix with a vector.
-    The Preconditioner is represented by the convolution operator.
-    """
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
+# Green preconditioner: the inverse of the stiffness of a homogeneous reference material (block-diagonal in Fourier)
+preconditioner = preconditioners.Green(discretization, conductivity_C_1)
 
 
 solution_field = discretization.get_unknown_size_field(name='solution')
@@ -123,7 +114,7 @@ for i in range(dim):
         hessp=K_fun,  # linear operator
         b=rhs_field,  # right-hand side
         x=solution_field,
-        P=M_fun,
+        P=preconditioner.apply,
         tol=1e-5,
         maxiter=2000,
         callback=callback)
@@ -198,7 +189,7 @@ _, norms = solvers.dr_pbcg_mugrid(comm=discretization.communicator,
                                   hessp=K_fun,
                                   b_list=list_of_rhs_field,
                                   x_list=list_of_solution_field,
-                                  P=M_fun,
+                                  P=preconditioner.apply,
                                   tol=1e-10,
                                   rtol=True)
 if discretization.communicator.rank == 0:

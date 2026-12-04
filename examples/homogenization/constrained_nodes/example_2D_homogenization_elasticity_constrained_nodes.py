@@ -11,6 +11,7 @@ from muGrid import Solvers
 
 from muFFTTO import constraints
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import microstructure_library
 from muFFTTO import material_models
 from muFFTTO import tensor_operations
@@ -109,22 +110,11 @@ def K_fun(x, Ax):
     discretization.fft.communicate_ghosts(Ax)
 
 
-# preconditioner
+# Green preconditioner: the inverse of the stiffness of a homogeneous reference material (block-diagonal in Fourier)
 elastic_C_ref = material_models.get_elastic_tensor_from_lame(dim=discretization.domain_dimension,
                                                              lam=lam,
                                                              mu=mu)
-preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=elastic_C_ref)
-
-
-def M_fun(x, Px):
-    """
-    Function to compute the product of the Preconditioner matrix with a vector.
-    The Preconditioner is represented by the convolution operator.
-    """
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
+preconditioner = preconditioners.Green(discretization, elastic_C_ref)
 
 
 # Allocate fields
@@ -170,7 +160,7 @@ Solvers.conjugate_gradients(
     hessp=nodal_constraints.project_operator(K_fun),  # linear operator Q K Q
     b=rhs_field,  # right-hand side
     x=solution_field,
-    prec=nodal_constraints.project_preconditioner(M_fun),  # preconditioner Q M Q
+    prec=nodal_constraints.project_preconditioner(preconditioner.apply),  # preconditioner Q M Q
     tol=1e-6,
     maxiter=2000,
     callback=callback)

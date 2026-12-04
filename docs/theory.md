@@ -456,8 +456,8 @@ All fields are `muGrid.Field` objects from
   `muGrid.FFTEngine` is created with one ghost layer on each side, and
   `fft.communicate_ghosts(field)` fills it: an MPI halo exchange plus the
   periodic wrap-around. All `*_mugrid` operators call it themselves. The
-  user-written `K_fun`/`M_fun` wrappers in the examples call it once more on
-  their output, which is harmless.
+  user-written `K_fun` wrappers in the examples call it once more on their
+  output, which is harmless.
 
 ### 4.6 MPI domain decomposition
 
@@ -645,7 +645,7 @@ the code:
 
 ```python
 import numpy as np
-from muFFTTO import domain, material_models, solvers, geometry
+from muFFTTO import domain, geometry, material_models, preconditioners, solvers
 
 # 1. cell + discretization
 cell = domain.PeriodicUnitCell(domain_size=[1, 1], problem_type='elasticity')
@@ -667,11 +667,7 @@ def K_fun(x, Ax):
     disc.apply_system_matrix_mugrid(material_data_field=C, input_field_inxyz=x,
                                     output_field_inxyz=Ax, formulation='small_strain')
 
-G_hat = disc.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_1)
-def M_fun(r, z):
-    disc.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=G_hat,
-                                     input_nodal_field_fnxyz=r,
-                                     output_nodal_field_fnxyz=z)
+M = preconditioners.Green(disc, C_1)              # (K_ref)^-1, block-diagonal in Fourier space
 
 # 4. one cell problem per unit load case -> columns of C_eff
 E_field = disc.get_gradient_size_field(name='E')
@@ -687,8 +683,7 @@ for k in range(dim):
                             macro_gradient_field_ijqxyz=E_field, rhs_inxyz=rhs)
         u.s.fill(0)
         solvers.conjugate_gradients(comm=disc.communicator, fc=disc.field_collection,
-                                           hessp=K_fun, b=rhs, x=u, P=M_fun,
-                                           tol=1e-6, rtol=True, maxiter=1000)
+                                    hessp=K_fun, b=rhs, x=u, P=M.apply, tol=1e-6, maxiter=1000)
         C_eff[k, l] = disc.get_homogenized_stress_mugrid(
             material_data_field_ijklqxyz=C, displacement_field_inxyz=u,
             macro_gradient_field_ijqxyz=E_field, formulation='small_strain')

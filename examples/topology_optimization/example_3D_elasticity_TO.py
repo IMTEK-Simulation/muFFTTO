@@ -10,6 +10,7 @@ import time
 from NuMPI import Optimization
 from mpi4py import MPI
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import solvers_nonlinear
 from muFFTTO import solvers
 from muFFTTO import topology_optimization
@@ -63,15 +64,7 @@ soft_phase = 10 ** (-soft_phase_exponent) if soft_phase_exponent > 0 else 0
 elastic_C_void = elastic_C_0 * soft_phase
 
 # Preconditioner setup
-preconditioner_fnfnqks = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=elastic_C_0)
-
-
-def M_fun_Green(x, Px):
-    """Green's operator based preconditioner."""
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner_fnfnqks,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
+green = preconditioners.Green(discretization, elastic_C_0)
 
 
 # Define load cases (macroscopic gradients)
@@ -181,7 +174,7 @@ def objective_function_multiple_load_cases(phase_field_1nxyz_flat):
 
     # 4. Configure preconditioner
     if preconditioner_type == 'Green':
-        M_fun = M_fun_Green
+        M_fun = green.apply
     elif preconditioner_type == 'Jacobi':
         K_diag_alg = discretization.get_preconditioner_Jacobi_mugrid(
             material_data_field_ijklqxyz=material_data_field_C_0_rho_ijklqxyz)
@@ -202,10 +195,7 @@ def objective_function_multiple_load_cases(phase_field_1nxyz_flat):
             x_jacobi_temp = discretization.get_unknown_size_field(name='x_jacobi_temp')
 
             x_jacobi_temp.s[...] = K_diag_alg.s * x.s
-            discretization.apply_preconditioner_mugrid(
-                preconditioner_Fourier_fnfnqks=preconditioner_fnfnqks,
-                input_nodal_field_fnxyz=x_jacobi_temp,
-                output_nodal_field_fnxyz=Px)
+            green.apply(x_jacobi_temp, Px)
 
             Px.s[...] = K_diag_alg.s * Px.s
             discretization.fft.communicate_ghosts(Px)
@@ -512,7 +502,7 @@ if __name__ == '__main__':
                                                       formulation='small_strain')
 
 
-        M_fun = M_fun_Green
+        M_fun = green.apply
 
         displacement_field = discretization.get_unknown_size_field(name='displacement_field_postprocess')
 

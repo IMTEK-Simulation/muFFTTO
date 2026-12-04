@@ -58,6 +58,7 @@ from mpi4py import MPI
 from NuMPI import Optimization
 
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import solvers_nonlinear
 from muFFTTO import solvers
 from muFFTTO import material_models
@@ -218,7 +219,7 @@ adjoints = [discretization.get_unknown_size_field(name=f'adjoint_{l}') for l in 
 # ============================================================================
 # Green: the inverse of the system matrix of the homogeneous, linearized solid (FFT-diagonal).
 reference_tangent = material_models.get_elastic_material_tensor(dim=dim, K=K_solid, mu=G_solid)
-green_operator = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=reference_tangent)
+green = preconditioners.Green(discretization, reference_tangent)
 jacobi_diagonal = None                      # diag(K_T)^-1/2, updated with the tangent (Green_Jacobi only)
 
 
@@ -226,12 +227,10 @@ def apply_preconditioner(x, Px):
     """Px = M^-1 x: Green, or Green-Jacobi M^-1 = J G J with J = diag(K_T)^-1/2."""
     discretization.fft.communicate_ghosts(x)
     if preconditioner_type == 'Green':
-        discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green_operator,
-                                                   input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=Px)
+        green.apply(x, Px)
         return
     jacobi_work.s[...] = jacobi_diagonal.s * x.s
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green_operator,
-                                               input_nodal_field_fnxyz=jacobi_work, output_nodal_field_fnxyz=Px)
+    green.apply(jacobi_work, Px)
     Px.s[...] *= jacobi_diagonal.s
     discretization.fft.communicate_ghosts(Px)
 

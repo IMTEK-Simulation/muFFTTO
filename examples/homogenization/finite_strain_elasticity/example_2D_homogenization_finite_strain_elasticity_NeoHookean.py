@@ -11,6 +11,7 @@ from NuMPI.IO import save_npy
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../..')))
 
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import solvers
 from muFFTTO import microstructure_library
 from muFFTTO import material_models
@@ -172,19 +173,10 @@ for d in range(dim):
     total_strain_field.s[d, d] = 1.0
 
 # ============================================================================
-# preconditioner
+# Green preconditioner: the inverse of the stiffness of a homogeneous reference material (block-diagonal in Fourier)
 # ============================================================================
-preconditioner = discretization.get_preconditioner_Green_mugrid(
-    reference_material_data_ijkl=ref_mat
-)
+preconditioner = preconditioners.Green(discretization, ref_mat)
 
-def M_fun_Green(x, Px):
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(
-        preconditioner_Fourier_fnfnqks=preconditioner,
-        input_nodal_field_fnxyz=x,
-        output_nodal_field_fnxyz=Px
-    )
 
 # ============================================================================
 # macroscopic loading
@@ -281,7 +273,7 @@ for inc in range(ninc):
             hessp=K_fun,
             b=rhs_field,
             x=displacement_increment_field,
-            P=M_fun_Green,
+            P=preconditioner.apply,
             tol=1e-5,
             maxiter=1000,
             callback=callback)
@@ -333,7 +325,6 @@ for inc in range(ninc):
             print(f'  norm(strain_fluc) / En          {norm_strain_fluc / En:10.2e}')
             print(f'  norm(rhs) / norm(rhs_0)         {norm_rhs / norm_rhs_0:10.2e}')
             print(f'  norm(rhs)                       {norm_rhs:10.2e}')
-
 
 
         # save per iteration
