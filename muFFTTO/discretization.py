@@ -49,7 +49,6 @@ import contextlib
 import warnings
 
 import numpy as np
-import scipy as sc
 
 from mpi4py import MPI
 
@@ -240,9 +239,10 @@ class Discretization:
         self.nodal_points_coordinates = None
         self.nb_vertices_per_pixel = 2 ** self.domain_dimension
 
-        # fills element data (quadrature, Jacobian, B/N/H/L stencils, nb_nodes_per_pixel, ...)
-        # into `self`; needed already here because nb_nodes_per_pixel etc. are used below
-        self.get_discretization_info(element_type)
+        # fills element data (quadrature points and weights, nb_nodes_per_pixel, nb_quad_points_per_pixel,
+        # jacobian_of_pixel, the B/N/H/L stencils, ...) into `self`; needed already here because
+        # nb_nodes_per_pixel etc. are used below
+        discretization_library.get_shape_function_gradient_matrix(self, element_type)
 
         # One ghost layer on each side is enough for stencils that reach only the
         # nearest neighbouring pixel (e.g. linear elements).
@@ -292,7 +292,7 @@ class Discretization:
         self.discretization_type = discretization_type  # only finite elements for now
 
         if discretization_type == 'finite_element':
-            # finite element properties (the element data were filled in above by get_discretization_info)
+            # finite element properties (the element data were filled in above by the element library)
             self.element_type = element_type
 
             # full (local) array shapes:
@@ -490,65 +490,6 @@ class Discretization:
 
         return nodal_points_coordinates_inxyz
 
-    def get_domain_boundary_pixel_mask(self, boundaries=None, width=1):
-        """Boolean mask of the pixels on the boundary of the whole (global) domain.
-
-        Pixels are selected by their *global* index, so the mask is correct on
-        every MPI rank (each rank gets the part of its own subdomain). Use it
-        e.g. to set the stiffness of the domain boundary to zero, which cuts the
-        periodic connection to the neighbouring cells.
-
-        Parameters
-        ----------
-        boundaries : str or iterable of str, optional
-            Which boundaries to include: ``'left'`` / ``'right'`` (first / last
-            pixel layer in x), ``'bottom'`` / ``'top'`` (in y) and, in 3D,
-            ``'back'`` / ``'front'`` (in z). Default ``None``: all boundaries.
-        width : int, optional
-            Number of pixel layers per boundary (default 1).
-
-        Returns
-        -------
-        mask_xyz : ndarray of bool [x, y, (z)]
-            ``True`` on boundary pixels of the local subdomain; numpy on the
-            CPU, cupy on the GPU (``device='gpu'``).
-
-        Notes
-        -----
-        The domain is periodic: the ``'right'`` layer (x = N_x - 1) touches the
-        ``'left'`` layer (x = 0) of the next cell, so one of them per direction
-        is enough to cut the connection in that direction.
-        """
-        boundary_axes = {'left': (0, False), 'right': (0, True),
-                         'bottom': (1, False), 'top': (1, True),
-                         'back': (2, False), 'front': (2, True)}
-        dim = self.domain_dimension
-        if boundaries is None:
-            boundaries = [name for name, (axis, _) in boundary_axes.items() if axis < dim]
-        elif isinstance(boundaries, str):
-            boundaries = [boundaries]
-
-        # global pixel indices of the local subdomain [dim, x, y, (z)], numpy also on the GPU
-        icoords = np.asarray(self.fft.icoords)
-        mask_xyz = np.zeros(icoords.shape[1:], dtype=bool)
-        for name in boundaries:
-            if name not in boundary_axes or boundary_axes[name][0] >= dim:
-                valid = [n for n, (axis, _) in boundary_axes.items() if axis < dim]
-                raise ValueError(f"Unknown boundary '{name}' for a {dim}D domain; choose from {valid}")
-            axis, is_upper = boundary_axes[name]
-            nb_pixels = self.nb_of_pixels_global[axis]
-            if not 1 <= width <= nb_pixels:
-                raise ValueError(f"width must be between 1 and {nb_pixels}, got {width}")
-            if is_upper:
-                mask_xyz |= icoords[axis] >= nb_pixels - width
-            else:
-                mask_xyz |= icoords[axis] < width
-
-        if self.device == 'gpu':
-            import cupy
-            return cupy.asarray(mask_xyz)
-        return mask_xyz
-
     # ------------------------------------------------------------------ the body and its faces (Domain)
     def body_pixel_mask(self):
         """Boolean mask ``[x, y(, z)]`` of the local pixels of the body (:func:`muFFTTO.constraints.body_pixel_mask`;
@@ -653,51 +594,6 @@ class Discretization:
             quad_points_coordinates_iqxyz.s[...] += displacement_iqxyz.s[:, 0]
         return quad_points_coordinates_iqxyz
 
-    def roll(self, fft, u_inxyz, shift, axis):
-        """Circular shift field along specified axes using FFT phase shift.
-
-        Parameters
-        ----------
-        fft : muGrid.FFTEngine
-            FFT engine for the discretization.
-        u_inxyz : ndarray or muGrid Field
-            Input field to be rolled.
-        shift : array_like of int
-            Shift distance along each specified axis.
-        axis : tuple of int
-            Axes along which the shift is performed.
-
-        Returns
-        -------
-        return_field_inxyz : ndarray
-            Rolled (shifted) field.
-
-        Notes
-        -----
-        Uses the Fourier shift theorem: ``u(x - s)`` <-> ``exp(-2 pi i k.s) u_hat(k)``,
-        i.e. equivalent to ``np.roll(u, shift, axis)`` for integer shifts but
-        MPI-parallel. ``fft.fftfreq[a]`` holds the normalised frequencies
-        (cycles per grid point) along axis ``a``. Uses temporary fields named
-        ``'f_field_phase_roll_temp'`` / ``'field_phase_roll_temp'``; the
-        returned array is a view of the latter (it is overwritten by the
-        next call). ``fft.normalisation`` (= 1/N) undoes the unnormalised
-        forward+inverse FFT pair.
-        """
-        # phase(k) = -2 pi sum_a s_a k_a
-        phase = -2 * np.pi * sum(s * fft.fftfreq[a] for s, a in zip(shift, axis))
-        f_field_inqrs = self.ffield_collection.complex_field(
-            name='f_field_phase_roll_temp',  # name of the field
-            components=(u_inxyz.shape[0],))
-        fft.fft(u_inxyz, f_field_inqrs)
-        f_field_inqrs.s[...] *= np.exp(1j * phase)
-        return_field_inxyz = self.field_collection.real_field(
-            name='field_phase_roll_temp',  # name of the field
-            components=(u_inxyz.shape[0],))
-
-        fft.ifft(f_field_inqrs, return_field_inxyz)
-
-        return return_field_inxyz.s * fft.normalisation
-
     def apply_gradient_operator_mugrid(self, u_inxyz, grad_u_ijqxyz):
         """Compute gradient of field u using muGrid convolution operator.
 
@@ -727,8 +623,6 @@ class Discretization:
         On an adapted grid (:mod:`muFFTTO.grids`) the result is the physical
         gradient ``grad_x u = (B u) . F^-1``.
         """
-
-
         # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
             raise TypeError("apply_gradient_operator_mugrid does not support ndarray")
@@ -1126,46 +1020,6 @@ class Discretization:
         dim = self.domain_dimension
         return self.get_custom_size_quad_field(f'laplacian_hessian_{rows}', (rows, dim, dim))
 
-    def evaluate_field_at_quad_points(self,
-                                      nodal_field_fnxyz,
-                                      quad_field_fqnxyz=None,
-                                      quad_points_coords_iq=None):
-        """Evaluate nodal field at quadrature points via interpolation operator N.
-
-        Parameters
-        ----------
-        nodal_field_fnxyz : muGrid Field
-            Input field at nodal points [f, n, x, y, z].
-        quad_field_fqnxyz : muGrid Field, optional
-            Output field at quadrature points [f, q, x, y, z].
-        quad_points_coords_iq : ndarray, optional
-            Parametric coordinates of quadrature points.
-
-        Returns
-        -------
-        quad_field_fqnxyz : muGrid Field
-            Interpolated field at quadrature points [f, q, x, y, z].
-            Same object as the input ``quad_field_fqnxyz`` (filled in-place);
-            it must therefore be provided despite the ``None`` default.
-
-        Notes
-        -----
-        ``u_f(x_q) = sum_n N^n(x_q) u_f^n``. ``quad_points_coords_iq`` is
-        currently unused: the quadrature points baked into the element's
-        interpolation stencil are always used. Functionally identical to
-        :meth:`apply_N_operator_mugrid`.
-        """
-        # if the input is ndArray, create muGrid field out of it
-        if isinstance(nodal_field_fnxyz, np.ndarray):
-            raise TypeError("apply_N_operator_mugrid does not support ndarray")
-
-        self.fft.communicate_ghosts(field=nodal_field_fnxyz)
-        self.interpolation_op.apply(nodal_field=nodal_field_fnxyz,
-                                    quadrature_point_field=quad_field_fqnxyz)
-        self.fft.communicate_ghosts(field=quad_field_fqnxyz)
-
-        return quad_field_fqnxyz
-
     def apply_N_operator_mugrid(self, nodal_field_inxyz, quad_field_ijqnxyz):
         """Interpolate nodal field to quadrature points using convolution operator N.
 
@@ -1288,7 +1142,7 @@ class Discretization:
         # rhs                       [f,n,x,y,z]
         #  rhs=-Dt*wA*E
 
-        self.assert_material_symmetry(material_data_field_ijklqxyz, name='material data in get_rhs')
+        self.assert_material_symmetry(material_data_field_ijklqxyz, name='material data in get_rhs_mugrid')
         gradient_ijqxyz = self.get_gradient_size_field(name='grad_field_temporary')   # shared scratch
         gradient_ijqxyz.s[...] = macro_gradient_field_ijqxyz.s[...]
 
@@ -1814,141 +1668,6 @@ class Discretization:
         local_sum = data_qxyz.sum(axis=tuple(range(-self.domain_dimension - 1, 0)))
         # global sum over the ranks of this discretization (muGrid stages device data through the host if needed)
         return np.asarray(tensor_operations.to_host(self.communicator.sum(local_sum)))
-
-    def apply_material_data(self, material_data, gradient_field):
-        """Legacy (numpy-returning) constitutive map, dispatched on problem type.
-
-        Parameters
-        ----------
-        material_data : ndarray or muGrid Field
-            Material tangent, see :meth:`apply_material_data_conductivity` /
-            :meth:`apply_material_data_elasticity`.
-        gradient_field : muGrid Field
-            Gradient at quadrature points [i, j, q, x, y, z].
-
-        Returns
-        -------
-        ndarray
-            Flux / stress (a new array, input unchanged).
-
-        Raises
-        ------
-        ValueError
-            For an unknown ``cell.problem_type``.
-        """
-        if self.cell.problem_type == 'conductivity':
-            return self.apply_material_data_conductivity(material_data, gradient_field)
-        elif self.cell.problem_type == 'elasticity':
-            return self.apply_material_data_elasticity(material_data, gradient_field)
-        else:
-            raise ValueError(
-                'Unrecognised problem_type type {}. Choose from ' \
-                ' : conductivity, elasticity '.format(self.cell.problem_type))
-
-    def evaluate_material_model(self, material_data, gradient_field, **kwargs):
-        """Evaluate a simple nonlinear material model.
-
-        Parameters
-        ----------
-        material_data : muGrid Field [d, d, d, d, q, x, y, z]
-            Stiffness-like tensor ``C``.
-        gradient_field : muGrid Field [d, d, q, x, y, z]
-            Strain ``eps``.
-        **kwargs
-            Must contain ``mat_model`` (str). Only models whose name contains
-            ``'power_law_elasticity'`` are supported.
-
-        Returns
-        -------
-        ndarray [d, d, q, x, y, z]
-            ``sigma_ij = C_ijkl (eps_kl)^n`` with ``n = 0.3`` applied
-            element-wise to the strain components.
-
-        Raises
-        ------
-        ValueError
-            For an unknown material model.
-
-        Notes
-        -----
-        ``np.power`` of negative strain components with ``n = 0.3`` gives NaN.
-        """
-        if "power_law_elasticity" in kwargs['mat_model']:
-            n = 0.3  # strain-hardening exponent
-            stress = np.einsum('ijkl...,kl...->ij...', material_data.s, np.power(gradient_field.s, n))
-
-
-        else:
-            raise ValueError('Unknown material model')
-
-        return stress
-
-    def apply_material_data_elasticity(self, material_data, gradient_field):
-        """Compute ``sigma_ij = C_ijkl eps_kl`` and return it as a new array.
-
-        Parameters
-        ----------
-        material_data : ndarray or muGrid Field
-            Either a single (reference) tensor [d, d, d, d] applied
-            everywhere, or a full field [d, d, d, d, q, x, y, z].
-        gradient_field : muGrid Field [d, d, q, x, y, z]
-
-        Returns
-        -------
-        ndarray [d, d, q, x, y, z]
-            Stress (without ghost layers).
-        """
-        # ddot42 = lambda A4, B2: np.einsum('ijklxyz,lkxyz  ->ijxyz  ', A4, B2)
-        if isinstance(material_data, np.ndarray):
-            # material tensor is a numpy array -> move it to the device of the field (CPU or GPU)
-            xp = tensor_operations.get_array_module(gradient_field.s)
-            material_data = xp.asarray(material_data)
-            # for the case of ref material, we need only one single material tensor
-            if material_data.ndim == 4:
-                stress = xp.einsum('ijkl,kl...->ij...', material_data, gradient_field.s)
-            elif material_data.ndim > 4:
-                stress = xp.einsum('ijkl...,kl...->ij...', material_data, gradient_field.s)
-        else:
-            stress = np.einsum('ijkl...,kl...->ij...', material_data.s, gradient_field.s)
-
-        return stress
-
-    def apply_material_data_conductivity(self, material_data, gradient_field):
-        """Compute the flux ``q_ui = A_ij g_uj`` and return it as a new array.
-
-        Parameters
-        ----------
-        material_data : ndarray or muGrid Field
-            Single conductivity matrix [d, d] or full field [d, d, q, x, y, z].
-        gradient_field : muGrid Field [1, d, q, x, y, z]
-            Temperature gradient; the leading size-1 axis ``u`` is kept.
-
-        Returns
-        -------
-        ndarray [1, d, q, x, y, z]
-            Flux, *including* ghost layers (``.sg`` is used here). With
-            ndarray full-field material data its shape must therefore match
-            the ghosted layout.
-        """
-        # dot21  = lambda A,v: np.einsum('ij...,j...  ->i...',A,v)
-        if isinstance(material_data, np.ndarray):
-            # material tensor is a numpy array -> move it to the device of the field (CPU or GPU)
-            xp = tensor_operations.get_array_module(gradient_field.sg)
-            material_data = xp.asarray(material_data)
-            # for the case of ref material, we need only one single material tensor
-            if material_data.ndim == 2:
-                flux_ijnxyz = xp.einsum('ij,uj...->ui...', material_data,
-                                        gradient_field.sg)  # 'u' just to keep the size of array consistent
-            else:
-                flux_ijnxyz = xp.einsum('ij...,uj...->ui...', material_data,
-                                        gradient_field.sg)
-
-                # raise ValueError('The reference material_data for conductivity hase more dimensions than 2')
-        else:
-            flux_ijnxyz = np.einsum('ij...,uj...->ui...', material_data.sg,
-                                    gradient_field.sg)  # 'u' just to keep the size of array consistent
-
-        return flux_ijnxyz
 
     def apply_material_data_mugrid(self, material_data, gradient_field):
         """Apply the material tangent in place: ``gradient_field <- C : gradient_field``.
@@ -3017,23 +2736,6 @@ class Discretization:
         )
         return lap_u_ikqxyz
 
-    def get_temperature_material_data_size_field(self):
-        """Create zero material data field for conductivity problem.
-
-        Returns
-        -------
-        ndarray
-            Zero field [d,d,q,x,y,z] -- a plain numpy array (not a muGrid
-            field), local subdomain size, no ghost layers.
-        """
-        if not self.cell.problem_type == 'conductivity':
-            warnings.warn(
-                'Cell problem type is {}. But temperature material data  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-
-        return np.zeros(
-            [self.domain_dimension, self.domain_dimension, self.nb_quad_points_per_pixel, *self.nb_of_pixels])
-
     def get_displacement_sized_field(self, name):
         """Create zero displacement field (elasticity problem).
 
@@ -3149,38 +2851,6 @@ class Discretization:
 
         return material_data_ijqxyz
 
-    def get_material_data_size_field(self, name):
-        """Create zero material data field (alias).
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero material data field
-        """
-        return self.get_material_data_size_field_mugrid(name)
-
-    # Convenience aliases for _mugrid methods
-    def get_rhs(self, **kwargs):
-        """Get RHS vector (alias for get_rhs_mugrid)."""
-        return self.get_rhs_mugrid(**kwargs)
-
-    def get_macro_gradient_field(self, **kwargs):
-        """Get macro gradient field (alias for get_macro_gradient_field_mugrid)."""
-        return self.get_macro_gradient_field_mugrid(**kwargs)
-
-    def get_homogenized_stress(self, **kwargs):
-        """Get homogenized stress (alias for get_homogenized_stress_mugrid)."""
-        return self.get_homogenized_stress_mugrid(**kwargs)
-
-    def get_rhs_explicit_stress(self, **kwargs):
-        """Get RHS with explicit stress (alias for get_rhs_explicit_stress_mugrid)."""
-        return self.get_rhs_explicit_stress_mugrid(**kwargs)
-
     def assert_material_symmetry(self, material_data, minor=False, name='material data',
                                  rtol=1e-10):
         """Check that material data has the symmetries the solvers rely on.
@@ -3262,70 +2932,6 @@ class Discretization:
                     f'adjoint/weak forms in muFFTTO require it; see '
                     f'Discretization.assert_material_symmetry.')
 
-    def get_discretization_info(self, element_type):
-        """Load discretization information for element type.
-
-        Parameters
-        ----------
-        element_type : str
-            Element family identifier
-
-        Notes
-        -----
-        Side effect only: sets attributes on ``self`` (quadrature points and
-        weights, ``nb_nodes_per_pixel``, ``nb_quad_points_per_pixel``,
-        ``jacobian_of_pixel`` and the stencils ``B_grad_at_pixel_dqnijk``,
-        ``N_at_quad_points_dqnijk``, ``H_hess_at_pixel_deqnijk``,
-        ``L_laplace_at_pixel_eqnijk``).
-        """
-        discretization_library.get_shape_function_gradient_matrix(self, element_type)
-
-    def scale_field_mugrid(self, field, min_val, max_val):
-        """Scale field to specified range [min_val, max_val].
-
-        Parameters
-        ----------
-        field : muGrid Field
-            Field to scale (modified in-place)
-        min_val : float
-            Minimum value after scaling
-        max_val : float
-            Maximum value after scaling
-
-        Notes
-        -----
-        Affine map ``f <- min_val + (max_val - min_val) (f - f_min) / (f_max - f_min)``
-        with global (MPI-reduced) extrema; divides by zero for a constant field.
-        """
-        # local min / max on the device of the field (CPU or GPU), global min / max over MPI ranks on the host
-        # (an empty subdomain contributes +inf / -inf)
-        local_min = float(field.s.min()) if field.s.size else np.inf
-        local_max = float(field.s.max()) if field.s.size else -np.inf
-        field_min = float(self.mpi_reduction.min(np.asarray(local_min)))
-        field_max = float(self.mpi_reduction.max(np.asarray(local_max)))
-        field.s[...] = (field.s - field_min) / (field_max - field_min)
-        field.s *= (max_val - min_val)
-        field.s += min_val
-
-
-def compute_stress_difference(actual_stress, target_stress):
-    """Compute difference between actual and target stress.
-
-    Parameters
-    ----------
-    actual_stress : ndarray
-        Actual stress field [i,j,q,x,y,z]
-    target_stress : ndarray
-        Target stress [i,j]
-
-    Returns
-    -------
-    ndarray
-        Stress difference [i,j,q,x,y,z]
-    """
-    stress_difference = actual_stress - target_stress[(...,) + (np.newaxis,) * (actual_stress.ndim - 2)]
-    return stress_difference
-
 
 def integrate_field(stress_field, quadrature_weights):
     """Integrate stress field over domain using quadrature weights.
@@ -3351,161 +2957,3 @@ def integrate_field(stress_field, quadrature_weights):
     # sum over quadrature points and all pixel axes (x, y[, z])
     integral = stress_field.sum(axis=tuple(range(2, stress_field.ndim)))
     return integral
-
-
-def integrate_flux_field(flux_field, quadrature_weights):
-    """Integrate flux field over domain using quadrature weights.
-
-    Parameters
-    ----------
-    flux_field : ndarray
-        Flux field at quadrature points [i,j,q,x,y,...]
-    quadrature_weights : ndarray
-        Quadrature weights [q], or per quadrature point [q,x,y,...] (on an adapted grid the physical weights
-        ``w_q J``)
-
-    Returns
-    -------
-    ndarray
-        Integrated flux [i,j]
-
-    Notes
-    -----
-    Local sum over all quadrature points and pixels (no MPI reduction).
-    """
-    stress_field = np.einsum('ijq...,q...->ijq...', flux_field, quadrature_weights)
-    # sum over quadrature points and all pixel axes (x, y[, z])
-    integral = stress_field.sum(axis=tuple(range(2, stress_field.ndim)))
-    return integral
-
-
-def get_gauss_points_and_weights(element_type, nb_quad_points_per_pixel):
-    """Get Gauss quadrature points and weights for element type.
-
-    Parameters
-    ----------
-    element_type : str
-        'linear_triangles' or 'linear_triangles_tilled'
-    nb_quad_points_per_pixel : int
-        Number of quadrature points per element (2, 6, 8, or 18)
-
-    Returns
-    -------
-    tuple of ndarray
-        (quad_points_coord, quad_points_weights)
-        - quad_points_coord: shape [dim, nb_quad_points_per_pixel]
-        - quad_points_weights: shape [nb_quad_points_per_pixel]
-
-    Raises
-    ------
-    ValueError
-        If element_type is not supported. (An unsupported
-        ``nb_quad_points_per_pixel`` actually ends in an
-        ``UnboundLocalError`` at the ``return``.)
-
-    Notes
-    -----
-    Rules for a unit square pixel split into two triangles; coordinates are
-    in reference units ``[0, 1]^2`` and the weights sum to 1 (the reference
-    pixel area), i.e. they are *not* scaled to the physical pixel size.
-
-    * 2 points: one centroid per triangle (1/3, 1/3) and (2/3, 2/3).
-    * 6 points: 3-point interior rule per triangle.
-    * 8 / 18 points: higher-order (collapsed / Duffy-type Gauss) rules,
-      4 resp. 9 points per triangle.
-    """
-    if element_type != 'linear_triangles' and element_type != 'linear_triangles_tilled':
-        raise ValueError('Quadrature weights for Element_type {} is not implemented'.format(element_type))
-
-    if element_type == 'linear_triangles' or element_type == 'linear_triangles_tilled':
-        if nb_quad_points_per_pixel == 2:
-            quad_points_coord = np.zeros(
-                [2, nb_quad_points_per_pixel])
-            quad_points_coord[:, 0] = [1 / 3, 1 / 3]
-            quad_points_coord[:, 1] = [2 / 3, 2 / 3]
-            quad_points_weights = np.zeros(
-                [nb_quad_points_per_pixel])
-            quad_points_weights[0:2] = 1 / 2
-
-        if nb_quad_points_per_pixel == 6:
-            quad_points_coord = np.zeros(
-                [2, nb_quad_points_per_pixel])
-            quad_points_coord[:, 0] = [1 / 6, 1 / 6]
-            quad_points_coord[:, 1] = [2 / 3, 1 / 6]
-            quad_points_coord[:, 2] = [1 / 6, 2 / 3]
-            quad_points_coord[:, 3] = [1 - 1 / 6, 1 - 1 / 6]
-            quad_points_coord[:, 4] = [1 - 2 / 3, 1 - 1 / 6]
-            quad_points_coord[:, 5] = [1 - 1 / 6, 1 - 2 / 3]
-            quad_points_weights = np.zeros(
-                [nb_quad_points_per_pixel])
-            quad_points_weights[0:6] = 1 / 6
-
-        elif nb_quad_points_per_pixel == 8:
-            # 8 nodes
-            quad_points_coord = np.zeros(
-                [2, nb_quad_points_per_pixel])
-            quad_points_coord[:, 0] = [0.280019915499074, 0.644948974278318]
-            quad_points_coord[:, 1] = [0.666390246014701, 0.155051025721682]
-            quad_points_coord[:, 2] = [0.075031110222608, 0.644948974278318]
-            quad_points_coord[:, 3] = [0.178558728263616, 0.155051025721682]
-            quad_points_coord[:, 4] = [0.355051025721682, 0.924968889777392]
-            quad_points_coord[:, 5] = [0.844948974278318, 0.821441271736384]
-            quad_points_coord[:, 6] = [0.355051025721682, 0.719980084500926]
-            quad_points_coord[:, 7] = [0.844948974278318, 0.333609753985299]
-
-            quad_points_weights = np.zeros(
-                [nb_quad_points_per_pixel])
-            quad_points_weights[0] = 0.090979309128011
-            quad_points_weights[1] = 0.159020690871989
-            quad_points_weights[2] = 0.090979309128011
-            quad_points_weights[3] = 0.159020690871989
-            quad_points_weights[4] = 0.090979309128011
-            quad_points_weights[5] = 0.159020690871989
-            quad_points_weights[6] = 0.090979309128011
-            quad_points_weights[7] = 0.159020690871989
-
-        elif nb_quad_points_per_pixel == 18:
-            # 18 nodes
-            quad_points_coord = np.zeros(
-                [2, nb_quad_points_per_pixel])
-            quad_points_coord[:, 0] = [0.188409405952072, 0.787659461760847]
-            quad_points_coord[:, 1] = [0.523979067720101, 0.409466864440735]
-            quad_points_coord[:, 2] = [0.808694385677670, 0.0885879595127039]
-            quad_points_coord[:, 3] = [0.106170269119576, 0.787659461760847]
-            quad_points_coord[:, 4] = [0.295266567779633, 0.409466864440735]
-            quad_points_coord[:, 5] = [0.455706020243648, 0.0885879595127039]
-            quad_points_coord[:, 6] = [0.0239311322870805, 0.787659461760847]
-            quad_points_coord[:, 7] = [0.0665540678391645, 0.409466864440735]
-            quad_points_coord[:, 8] = [0.102717654809626, 0.0885879595127039]
-
-            quad_points_coord[:, 9] = [0.212340538239153, 0.976068867712919]
-            quad_points_coord[:, 10] = [0.590533135559265, 0.933445932160836]
-            quad_points_coord[:, 11] = [0.911412040487296, 0.897282345190374]
-            quad_points_coord[:, 12] = [0.212340538239153, 0.893829730880424]
-            quad_points_coord[:, 13] = [0.590533135559265, 0.704733432220367]
-            quad_points_coord[:, 14] = [0.911412040487296, 0.544293979756352]
-            quad_points_coord[:, 15] = [0.212340538239153, 0.811590594047928]
-            quad_points_coord[:, 16] = [0.590533135559265, 0.476020932279899]
-            quad_points_coord[:, 17] = [0.911412040487296, 0.191305614322330]
-
-            quad_points_weights = np.zeros([nb_quad_points_per_pixel])
-            quad_points_weights[0] = 0.0193963833059595
-            quad_points_weights[1] = 0.0636780850998851
-            quad_points_weights[2] = 0.0558144204830443
-            quad_points_weights[3] = 0.0310342132895352
-            quad_points_weights[4] = 0.101884936159816
-            quad_points_weights[5] = 0.0893030727728709
-            quad_points_weights[6] = 0.0193963833059595
-            quad_points_weights[7] = 0.0636780850998851
-            quad_points_weights[8] = 0.0558144204830443
-            quad_points_weights[9] = 0.0193963833059595
-            quad_points_weights[10] = 0.0636780850998851
-            quad_points_weights[11] = 0.0558144204830443
-            quad_points_weights[12] = 0.0310342132895352
-            quad_points_weights[13] = 0.101884936159816
-            quad_points_weights[14] = 0.0893030727728709
-            quad_points_weights[15] = 0.0193963833059595
-            quad_points_weights[16] = 0.0636780850998851
-            quad_points_weights[17] = 0.0558144204830443
-
-        return quad_points_coord, quad_points_weights

@@ -203,7 +203,6 @@ for i in range(dim):
         discretization.get_rhs_mugrid(material_data_field_ijklqxyz=material_data_field_C,
                                       macro_gradient_field_ijqxyz=macro_gradient_field,
                                       rhs_inxyz=rhs_field)
-        # rhs_ij = discretization.get_rhs(material_data_field_C_0_rh, macro_gradient_field)
 
         solvers.conjugate_gradients(
             comm=discretization.communicator,

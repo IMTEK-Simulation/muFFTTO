@@ -432,8 +432,7 @@ $N$ maps nodal values to quadrature-point values,
 $u(x_q) = \sum_a N^a(x_q)u^a$. Its weighted transpose $N^TW$ pulls a
 quadrature-point density back to the nodes. Topology optimization uses this to
 turn $\partial f/\partial\rho(x_q)$ into a nodal sensitivity (chain rule
-through the interpolation). `evaluate_field_at_quad_points` does the same job
-as `apply_N_operator_mugrid`.
+through the interpolation).
 
 ### 4.5 muGrid fields, `.s`/`.sg`, ghost layers
 

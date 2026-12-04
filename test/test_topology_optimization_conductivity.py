@@ -187,7 +187,7 @@ def test_fd_check_of_whole_objective_function_2D_conductivity(discretization_fix
             maxiter=10000,
         )
         # compute homogenized stress field corresponding t
-        homogenized_flux = discretization.get_homogenized_stress(
+        homogenized_flux = discretization.get_homogenized_stress_mugrid(
             material_data_field_ijklqxyz=material_data_field_C_0_rho_ijklqxyz,
             displacement_field_inxyz=temperature_field,
             macro_gradient_field_ijqxyz=macro_gradient_field_ijqxyz )

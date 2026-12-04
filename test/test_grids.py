@@ -1067,8 +1067,8 @@ def test_flux_and_adjoint_sensitivities_on_mapped_grid(element, nb_pixels):
         return A
 
     def flux(values):
-        return disc.get_homogenized_stress(material_data_field_ijklqxyz=material(values), displacement_field_inxyz=u,
-                                           macro_gradient_field_ijqxyz=E)
+        return disc.get_homogenized_stress_mugrid(material_data_field_ijklqxyz=material(values),
+                                                  displacement_field_inxyz=u, macro_gradient_field_ijqxyz=E)
 
     def flux_mismatch(values):
         return to_conductivity.compute_flux_equivalence_potential(actual_flux_ij=flux(values), target_flux_ij=target)
