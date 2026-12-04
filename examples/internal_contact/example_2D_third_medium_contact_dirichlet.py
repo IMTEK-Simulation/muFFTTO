@@ -211,7 +211,7 @@ if comm.size == 1:
     for column in (i0, i0 + N):                                                             # the two grips
         ax_body.plot(x[0][column, j0:j0 + N + 1], x[1][column, j0:j0 + N + 1], color='#f47230', lw=4)
     ax_body.set_aspect('equal')
-    ax_body.set_title(f'the body at the shear {load * shear:.3f} (orange: the grips, grey: solid, white: third '
+    ax_body.set_title(f'the body at the shear {load * shear:.3f}\n(orange: the grips, grey: solid, white: third '
                       'medium)', fontsize=9)
     ax_curve.plot(-curve[:, 0] * shear, -curve[:, 1], 'o-', ms=3, color='#257de0')
     ax_curve.set_xlabel('displacement of the right grip -u_y / L')
