@@ -121,6 +121,7 @@ Results:
 | regular | 64 × 64 | 1.62 $G_c$ | 0.715 kN | 5.72e-3 mm | 0.87 |
 | adapted | 64 × 64 | 1.17 $G_c$ | 0.697 kN | 5.42e-3 mm | 1.00 |
 | regular | 128 × 128 | 1.32 $G_c$ | 0.690 kN | 5.42e-3 mm | 0.93 |
+| adapted | 128 × 128 | 1.10 $G_c$ | 0.693 kN | 5.40e-3 mm | 1.02 |
 
 The graded grid of 64 × 64 pixels gives the peak of the regular grid of 128 × 128 pixels, and its peak is Griffith's
 force with the toughness it dissipates. Zhou et al. (2019, arXiv:1902.05922) show the crack of this test with
