@@ -236,7 +236,7 @@ def set_design(rho_flat):
     discretization.apply_N_operator_mugrid(rho_nodal, rho_quad)
     C_field.s[...] = ((C_solid - C_void)[..., np.newaxis, np.newaxis, np.newaxis]
                       * np.power(rho_quad.s, simp_p)[0, 0] + C_void[..., np.newaxis, np.newaxis, np.newaxis])
-    jacobi_diagonal = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=C_field)
+    jacobi_diagonal = preconditioners.jacobi_inverse_sqrt(discretization, material=C_field)
 
 
 def apply_stiffness(x, Ax):

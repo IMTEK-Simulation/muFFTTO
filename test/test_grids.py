@@ -321,7 +321,7 @@ def test_system_matrix_is_symmetric_with_constant_null_space(problem, element, n
     assert np.linalg.eigvalsh(K)[nb_components] > 1e-8 * scale     # only the translations are in the null space
 
     # the Jacobi preconditioner holds 1 / sqrt(diag K) of the physical K
-    jacobi = disc.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=C, formulation=formulation)
+    jacobi = preconditioners.jacobi_inverse_sqrt(disc, material=C, formulation=formulation)
     np.testing.assert_allclose(jacobi.s.ravel(), 1 / np.sqrt(np.diag(K)), rtol=1e-12)
 
 

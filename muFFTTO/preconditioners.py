@@ -7,9 +7,10 @@ discretization) and has the method ``apply(r, z)``:
 * :class:`Green` -- reference-material (Green) preconditioner ``G = K_ref^+`` of a homogeneous reference material
   ``C_ref``: block-diagonal in Fourier space. One node per pixel: muGrid's ``BlockFourierPreconditioner``, assembled
   from the impulse response of muFFTTO's ``K_ref`` (works for every element and formulation). Several nodes per pixel
-  (e.g. biquadratic) or a regular ``K_ref`` (``invert_zero_mode``): muFFTTO's block inverse
-  (:meth:`muFFTTO.discretization.Discretization.get_preconditioner_Green_mugrid`).
-* :class:`Jacobi` -- ``D^-1``, ``D = diag(K)`` (void entries, ``D = 0``, count as 1).
+  (e.g. biquadratic) or a regular ``K_ref`` (``invert_zero_mode``): muFFTTO's block inverse (:func:`green_symbol`,
+  applied by :func:`apply_green_symbol`).
+* :class:`Jacobi` -- ``D^-1``, ``D = diag(K)`` (void entries, ``D = 0``, count as 1; :func:`jacobi_diagonal`, from
+  :func:`jacobi_inverse_sqrt`).
 * :class:`GreenJacobi` -- ``D^-1/2 G D^-1/2`` (muGrid's ``GreenJacobiPreconditioner``); the usual reference is
   ``2 mu I_sym`` (:func:`isotropic_identity`): the Jacobi diagonal carries the local magnitude.
 * :class:`Dual` -- the dual preconditioner ``G K(C_ref C^-1 C_ref) G``: Green applied before and after the stiffness
@@ -38,6 +39,212 @@ from muGrid import Preconditioners as mugrid_preconditioners
 
 from . import tensor_operations
 from .material_data import ScaledMaterial
+
+
+# ---------------------------------------------------------------------------------------------- the building blocks
+# The Fourier blocks of the Green operator and the Jacobi diagonal, computed from the operators of the discretization.
+
+def green_symbol(discretization, reference_material=None, formulation=None, operator=None, invert_zero_mode=False,
+                 name='green_symbol'):
+    """The Fourier blocks ``[K_ref_hat(k)]^-1`` of the Green preconditioner ``G = K_ref^-1`` (its symbol).
+
+    Parameters
+    ----------
+    discretization : muFFTTO.discretization.Discretization
+    reference_material : ndarray or muGrid Field
+        Homogeneous reference material: a single tensor ([d, d] for conductivity, [d, d, d, d] for elasticity) or a
+        constant field.
+    formulation : str, optional
+        Passed to :meth:`~muFFTTO.discretization.Discretization.apply_system_matrix_mugrid` (``'small_strain'`` ->
+        symmetrised gradient).
+    operator : callable, optional
+        Custom linear operator ``operator(input_field_inxyz=..., output_field_inxyz=...)`` to use instead of the
+        reference stiffness ``K_ref``. Must be translation invariant (same stencil in every pixel) for the
+        construction to be valid.
+    invert_zero_mode : bool, optional
+        Also invert the zero-frequency block ``K_ref_hat(0)`` (one node per pixel). Use it when the reference operator
+        is regular, e.g. ``K_ref = B^T W B + c N^T W N`` with a mass (reaction) term ``c > 0``. Default ``False``:
+        ``K_ref_hat(0)`` is singular for a pure stiffness operator and is set to zero.
+    name : str, optional
+        Name of the returned field. A second call with the same name reuses (overwrites) the same field, so give
+        every preconditioner that has to coexist on one discretization its own name.
+
+    Returns
+    -------
+    symbol_ininqks : muGrid complex Field [f, n, f, n, k_x, k_y, (k_z)]
+        Field ``name``: for every wave vector ``k`` the inverse of the (``f*n`` x ``f*n``) block ``K_ref_hat(k)``;
+        applied by :func:`apply_green_symbol`.
+
+    Notes
+    -----
+    For a homogeneous material ``K_ref = B^T W C_ref B`` is a block-circulant matrix (the same stencil in every
+    pixel), so the FFT block-diagonalises it: ``K_ref_hat(k)`` is a small dense matrix coupling the ``f*n`` dofs of
+    one pixel. Its columns are obtained as the FFT of the response ``K_ref e_{f,n}`` to a unit impulse placed at dof
+    ``(f, n)`` of the pixel at the origin. Inverting every block gives the preconditioner
+    ``M^{-1} = F^{-1} [K_ref_hat]^{-1} F``.
+
+    On an adapted grid (:mod:`muFFTTO.grids`) ``K_ref`` is the operator of the regular grid
+    (:meth:`~muFFTTO.discretization.Discretization.regular_grid`): only that one is the same in every pixel.
+
+    The zero-frequency block ``k = 0`` is singular (rigid body translations / constant temperature are in the null
+    space of a periodic problem). For one node per pixel it is set to zero (it is zero only up to round-off
+    ``|C_ref| eps``, which for a large reference would make ``G`` asymmetric and indefinite), so the preconditioner
+    annihilates the mean; for several nodes per pixel its pseudo-inverse is used. The rank that owns the pixel at the
+    origin (``fft.icoords``) places the impulse; the rank whose Fourier subdomain holds ``k = 0``
+    (``fft.ifftfreq``) treats that block specially. The impulse response computation is collective (ghost exchange,
+    FFT).
+    """
+    d = discretization
+    if operator is None:
+        d.assert_material_symmetry(reference_material, minor=np.all(formulation == 'small_strain'),
+                                   name='reference material of the Green preconditioner')
+    nb_dofs_per_voxel = d.nb_nodes_per_pixel * d.cell.unknown_shape[0]
+    unit_impulse_inxyz = d.get_unknown_size_field(name='unit_impulse')
+    unit_impulse_response_inxyz = d.get_unknown_size_field(name='unit_impulse_response')
+    symbol_ininqks = d.ffield_collection.complex_field(name=name,
+                                                       components=(*d.unknown_size[:2] + d.unknown_size[:1],),
+                                                       sub_pt='nodal_points')
+    unit_impulse_response_inqks = d.ffield_collection.complex_field(name='unit_impulse_response_inqks',
+                                                                    components=(d.unknown_size[0],),
+                                                                    sub_pt='nodal_points')
+    # the columns of K_ref_hat(k): the FFT of the response to a unit impulse on every dof (f, n) of the pixel at the
+    # origin, stored as symbol[f, n, :, :, k] (the first index pair = the impulse dof)
+    for impulse_position in np.ndindex(unit_impulse_inxyz.s.shape[0:2]):
+        unit_impulse_inxyz.sg.fill(0)
+        if np.any(np.all(d.fft.icoords == 0, axis=0)):       # this rank owns the pixel at the origin
+            unit_impulse_inxyz.s[impulse_position + (0,) * (unit_impulse_inxyz.s.ndim - 2)] = 1
+        unit_impulse_response_inxyz.sg.fill(0)
+        with d.regular_grid():   # K_ref of the regular grid (the same in every pixel), also on adapted grids
+            if operator is None:
+                d.apply_system_matrix_mugrid(material_data_field=reference_material,
+                                             input_field_inxyz=unit_impulse_inxyz,
+                                             output_field_inxyz=unit_impulse_response_inxyz, formulation=formulation)
+            else:
+                operator(input_field_inxyz=unit_impulse_inxyz, output_field_inxyz=unit_impulse_response_inxyz)
+        d.fft.communicate_ghosts(unit_impulse_response_inxyz)
+        d.fft.fft(unit_impulse_response_inxyz, unit_impulse_response_inqks)
+        symbol_ininqks.s[impulse_position] = np.copy(unit_impulse_response_inqks.s[...])
+
+    # invert the (f n) x (f n) block of every wave vector, as a batch [N, f n, f n] (transpose gives a view: the
+    # inversion in place updates the reshaped blocks, which are written back at the end)
+    original_shape_ininqks = symbol_ininqks.s.shape
+    G_batch = symbol_ininqks.s.reshape(nb_dofs_per_voxel, nb_dofs_per_voxel, -1).transpose(2, 0, 1)
+    zero = _zero_frequency_index(d)
+    if zero is None or (invert_zero_mode and d.nb_nodes_per_pixel == 1):
+        G_batch[0:, ...] = np.linalg.inv(G_batch[0:, ...])
+    elif d.nb_nodes_per_pixel == 1:
+        # this rank has the zero mode: K_hat(0) is singular -> do not invert it, and set it to exactly zero: it is
+        # only zero up to round-off ~ |C_ref| eps, which for a large reference (e.g. E = 1e10) is orders of magnitude
+        # above the inverted blocks ~ 1/|C_ref| and makes G asymmetric and indefinite
+        others = np.arange(G_batch.shape[0]) != zero
+        G_batch[others] = np.linalg.inv(G_batch[others])
+        G_batch[zero] = 0.0
+    else:
+        # several nodes per pixel: K_hat(0) is singular but not zero (relative motion of the sub-nodes is resisted)
+        # -> pseudo-inverse
+        others = np.arange(G_batch.shape[0]) != zero
+        G_batch[zero] = np.linalg.pinv(G_batch[zero], rcond=1e-8)
+        G_batch[others] = np.linalg.inv(G_batch[others])
+    symbol_ininqks.s[...] = G_batch.transpose(1, 2, 0).reshape(original_shape_ininqks)
+    return symbol_ininqks
+
+
+def _zero_frequency_index(discretization):
+    """The place of ``k = 0`` in the flattened local Fourier subdomain, or None if another MPI rank holds it."""
+    frequency = np.asarray(tensor_operations.to_host(discretization.fft.ifftfreq))
+    zero = np.flatnonzero(np.all(frequency == 0, axis=0).ravel())
+    return int(zero[0]) if zero.size else None
+
+
+def apply_green_symbol(discretization, symbol, r, z):
+    """``z = G r = F^-1 [G_hat(k) r_hat(k)]``, the Green operator of :func:`green_symbol`.
+
+    Parameters
+    ----------
+    discretization : muFFTTO.discretization.Discretization
+    symbol : muGrid Field [f, n, f, n, k_x, k_y, (k_z)]
+        The Fourier blocks from :func:`green_symbol`.
+    r : muGrid Field [f, n, x, y, (z)]
+    z : muGrid Field [f, n, x, y, (z)]
+        Overwritten.
+
+    Notes
+    -----
+    :func:`green_symbol` stores the response to the impulse dof ``(c, d)`` in ``G[c, d, a, b]``, hence the
+    contraction ``'cdab...,cd...->ab...'`` (``z_hat_ab = sum_cd G_cdab r_hat_cd``). The FFT pair is unnormalised, so
+    the result is multiplied by ``fft.normalisation`` (= 1/N_total). Collective MPI operation (parallel FFT).
+    """
+    if isinstance(r, np.ndarray):
+        raise TypeError("apply_green_symbol does not support ndarray")
+    d = discretization
+    r_hat = d.ffield_collection.complex_field(name='temp_F_nodal_field_in_apply_preconditioner_fnxyz',
+                                              components=(*d.cell.unknown_shape,), sub_pt='nodal_points')
+    d.fft.fft(r, r_hat)
+    r_hat.s[...] = np.einsum('cdab...,cd...->ab...', symbol.s, r_hat.s)
+    d.fft.ifft(r_hat, z)
+    z.s[...] *= d.fft.normalisation
+
+
+def jacobi_inverse_sqrt(discretization, material=None, formulation=None, operator=None, name='jacobi_inverse_sqrt',
+                        zero_threshold=1.0):
+    """``diag(K)^-1/2`` of the system matrix, matrix-free by Dirac combs.
+
+    Parameters
+    ----------
+    discretization : muFFTTO.discretization.Discretization
+    material : muGrid Field, optional
+        Material tangent; ``K`` is then the linear system matrix
+        (:meth:`~muFFTTO.discretization.Discretization.apply_system_matrix_mugrid`).
+    formulation : str, optional
+        Passed to the system matrix.
+    operator : callable, optional
+        Custom linear operator ``operator(input_field_inxyz=..., output_field_inxyz=...)`` whose diagonal is computed
+        instead (takes precedence over ``material``), e.g. the system matrix of an explicit stress function
+        (:meth:`~muFFTTO.discretization.Discretization.apply_system_matrix_mugrid_explicit_stress`). Its stencil must
+        couple only nearest-neighbour pixels.
+    name : str, optional
+        Name of the returned field. A second call with the same name reuses (overwrites) the same field.
+    zero_threshold : float, optional
+        Stored where the diagonal entry is exactly zero (e.g. void pixels); default 1.
+
+    Returns
+    -------
+    inverse_sqrt_inxyz : muGrid Field [f, n, x, y, (z)]
+        Field ``name`` with ``1 / sqrt(K_ii)``, to be used as a symmetric (split) scaling ``D^-1/2 K D^-1/2``.
+
+    Notes
+    -----
+    The stencil of ``K`` for nearest-neighbour elements couples a node only with nodes at distance <= 1 pixel. Hence a
+    "Dirac comb" with ones on every second pixel in each direction (one colour of a ``2^d``-colouring) and on one
+    component ``f`` returns, at the comb points, exactly the diagonal entries ``K_ii``: all other impulses are >= 2
+    pixels away. ``f * 2^d`` operator applications give the full diagonal. With several nodes per pixel (e.g. Q2)
+    this is repeated for every nodal sub-point ``n``: two nodes are coupled only if they share an element, i.e. if
+    their pixels are at most one pixel apart, so the same colouring isolates the diagonal (``f * n * 2^d``
+    applications). Requires even grid sizes for the colouring to be periodic.
+    """
+    d = discretization
+    if operator is None and material is None:
+        raise ValueError('jacobi_inverse_sqrt needs a material or an operator')
+    inverse_sqrt_inxyz = d.get_unknown_size_field(name=name)
+    dirac_comb_inxyz = d.get_unknown_size_field(name='jacobi_dirac_comb_inxyz_temporary')
+    dirac_comb_response_inxyz = d.get_unknown_size_field(name='jacobi_dirac_comb_response_inxyz_temporary')
+    for f_i in range(d.cell.unknown_shape[0]):
+        for n_i in range(d.nb_nodes_per_pixel):
+            for colour in np.ndindex(*(2,) * d.domain_dimension):
+                comb = (f_i, n_i) + tuple(slice(c, None, 2) for c in colour)     # every second pixel per direction
+                dirac_comb_inxyz.s.fill(0)
+                dirac_comb_inxyz.s[comb] = 1.0
+                if operator is not None:
+                    operator(input_field_inxyz=dirac_comb_inxyz, output_field_inxyz=dirac_comb_response_inxyz)
+                else:
+                    d.apply_system_matrix_mugrid(material_data_field=material, input_field_inxyz=dirac_comb_inxyz,
+                                                 output_field_inxyz=dirac_comb_response_inxyz,
+                                                 formulation=formulation)
+                # at the comb points the response equals K_ii -> store 1/sqrt(K_ii)
+                # (np.where evaluates both branches: zero entries may emit a divide warning)
+                inverse_sqrt_inxyz.s[comb] = np.where(dirac_comb_response_inxyz.s[comb] != 0.,
+                                                      1 / np.sqrt(dirac_comb_response_inxyz.s[comb]), zero_threshold)
+    return inverse_sqrt_inxyz
 
 
 class Green(mugrid_preconditioners.Preconditioner):
@@ -75,9 +282,8 @@ class Green(mugrid_preconditioners.Preconditioner):
                 nb_components=int(discretization.unknown_size[0]), name=name)
         else:
             self._mugrid = None
-            self._symbol = discretization.get_preconditioner_Green_mugrid(
-                reference_material_data_ijkl=reference_material, formulation=formulation, operator=operator,
-                invert_zero_mode=invert_zero_mode, name=name)
+            self._symbol = green_symbol(discretization, reference_material, formulation=formulation,
+                                        operator=operator, invert_zero_mode=invert_zero_mode, name=name)
 
     def _reference_stiffness(self):
         """``f = K_ref u`` for muGrid's impulse response (its fields are copied into muFFTTO's: setup only)."""
@@ -100,16 +306,14 @@ class Green(mugrid_preconditioners.Preconditioner):
         if self._mugrid is not None:
             self._mugrid.apply(r, z)
         else:
-            self.discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=self._symbol,
-                                                            input_nodal_field_fnxyz=r, output_nodal_field_fnxyz=z)
+            apply_green_symbol(self.discretization, self._symbol, r, z)
 
 
 def jacobi_diagonal(discretization, material, formulation=None, name='jacobi-diagonal'):
     """``diag(K)`` of the system matrix with ``material`` (muFFTTO's Dirac combs), as a field of the unknown size.
     Void entries (``K_ii = 0``) are returned as 1."""
-    inverse_sqrt = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=material,
-                                                                   formulation=formulation,
-                                                                   name=f'{name}-inverse-sqrt')
+    inverse_sqrt = jacobi_inverse_sqrt(discretization, material=material, formulation=formulation,
+                                       name=f'{name}-inverse-sqrt')
     diagonal = discretization.get_unknown_size_field(name=name)
     diagonal.s[...] = 1.0 / inverse_sqrt.s ** 2
     return diagonal

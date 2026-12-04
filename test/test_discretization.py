@@ -9,6 +9,7 @@ import pytest
 from muFFTTO import domain
 from muFFTTO import solvers
 from muFFTTO import material_models
+from muFFTTO import preconditioners
 
 
 def test_discretization_initialization():
@@ -737,13 +738,10 @@ def test_2D_preconditioner_is_inverse_of_homogeneous_problem():
                                                           input_field_inxyz=x,
                                                           output_field_inxyz=Ax)
 
-            preconditioner = discretization.get_preconditioner_Green_mugrid(
-                reference_material_data_ijkl=ref_material_data)
+            preconditioner = preconditioners.green_symbol(discretization, ref_material_data)
 
             def M_fun(x, Px):
-                discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                                           input_nodal_field_fnxyz=x,
-                                                           output_nodal_field_fnxyz=Px)
+                preconditioners.apply_green_symbol(discretization, preconditioner, x, Px)
 
             # preconditioner_Fourier_old = discretization.get_preconditioner_NEW(
             #     reference_material_data_ijkl=mat_1)
@@ -815,13 +813,10 @@ def test_3D_preconditioner_is_inverse_of_homogeneous_problem():
                                                           input_field_inxyz=x,
                                                           output_field_inxyz=Ax)
 
-            preconditioner = discretization.get_preconditioner_Green_mugrid(
-                reference_material_data_ijkl=mat_1)
+            preconditioner = preconditioners.green_symbol(discretization, mat_1)
 
             def M_fun(x, Px):
-                discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                                           input_nodal_field_fnxyz=x,
-                                                           output_nodal_field_fnxyz=Px)
+                preconditioners.apply_green_symbol(discretization, preconditioner, x, Px)
 
             x_0 = discretization.get_unknown_size_field(name='x_0')
             x_0.s[...] = np.random.rand(*x_0.s.shape)

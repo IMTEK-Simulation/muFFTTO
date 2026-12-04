@@ -149,7 +149,7 @@ The preconditioner is selected with `preconditioner_type`. All scripts use
 * `'Green'`: the FFT-diagonal Green operator of the homogeneous reference material
   $\mathbb C_1$ (`preconditioners.Green`). It is built once.
 * `'Jacobi'`: $\mathrm{diag}(K)^{-1}$, applied as `K_diag**2 * x`, because
-  `get_preconditioner_Jacobi_mugrid` returns $\mathrm{diag}(K)^{-1/2}$.
+  `preconditioners.jacobi_inverse_sqrt` returns $\mathrm{diag}(K)^{-1/2}$.
 * `'Green_Jacobi'`: $M^{-1} = J\,G\,J$ with $J = \mathrm{diag}(K(\rho))^{-1/2}$. Because the
   material changes with $\rho$, $J$ is recomputed in every objective evaluation.
 

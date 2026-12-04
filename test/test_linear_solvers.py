@@ -7,6 +7,7 @@ from mpi4py import MPI
 
 from muFFTTO import solvers
 from muFFTTO import domain
+from muFFTTO import preconditioners
 
 
 def _make_fc(nb_pixels=(4, 5), nb_nodal_pts=1):
@@ -608,7 +609,7 @@ class TestDRPBCGMuGrid(unittest.TestCase):
         material_data_field_C_0.s[..., matrix_mask] = mat_contrast_2 * material_data_field_C_0.s[..., matrix_mask]
         material_data_field_C_0.s[..., inc_mask] = mat_contrast * material_data_field_C_0.s[..., inc_mask]
 
-        preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=material_data_field_C_0)
+        preconditioner = preconditioners.green_symbol(discretization, material_data_field_C_0)
 
         def hessp(p, Ap):
             discretization.apply_system_matrix_mugrid(material_data_field=material_data_field_C_0,
@@ -618,9 +619,7 @@ class TestDRPBCGMuGrid(unittest.TestCase):
 
         def P(r, z):
             discretization.fft.communicate_ghosts(r)
-            discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                                       input_nodal_field_fnxyz=r,
-                                                       output_nodal_field_fnxyz=z)
+            preconditioners.apply_green_symbol(discretization, preconditioner, r, z)
 
         list_of_solution_field = [discretization.get_unknown_size_field(name=f'solution-{j}') for j in range(dim)]
         list_of_macro_gradient_field = [discretization.get_gradient_size_field(name=f'macro_gradient_field-{j}') for j

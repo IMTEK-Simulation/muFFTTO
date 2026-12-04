@@ -45,13 +45,11 @@ def test_green_equals_muffto_symbol(element, problem, nb_pixels):
     C_ref, formulation = reference(d, problem)
     green = preconditioners.Green(d, C_ref, formulation=formulation)
     assert green._mugrid is not None                     # one node per pixel: muGrid's preconditioner
-    symbol = d.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_ref, formulation=formulation,
-                                               name='symbol')
+    symbol = preconditioners.green_symbol(d, C_ref, formulation=formulation, name='symbol')
     r = random_field(d, 'r', 0)
     z, z_ref = d.get_unknown_size_field(name='z'), d.get_unknown_size_field(name='z_ref')
     green(r, z)
-    d.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=symbol, input_nodal_field_fnxyz=r,
-                                  output_nodal_field_fnxyz=z_ref)
+    preconditioners.apply_green_symbol(d, symbol, r, z_ref)
     np.testing.assert_allclose(z.s, z_ref.s, atol=1e-13 * np.abs(z_ref.s).max())
 
 

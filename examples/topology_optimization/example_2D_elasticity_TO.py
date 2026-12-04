@@ -194,8 +194,7 @@ def objective_function_multiple_load_cases(phase_field_1nxyz_flat):
     if preconditioner_type == 'Green':
         M_fun = green.apply
     elif preconditioner_type == 'Jacobi':
-        K_diag_alg = discretization.get_preconditioner_Jacobi_mugrid(
-            material_data_field_ijklqxyz=material_data_field_C_0_rho_ijklqxyz)
+        K_diag_alg = preconditioners.jacobi_inverse_sqrt(discretization, material=material_data_field_C_0_rho_ijklqxyz)
 
         def M_fun_Jacobi(x, Px):
             Px.s[...] = K_diag_alg.s * K_diag_alg.s * x.s
@@ -204,8 +203,7 @@ def objective_function_multiple_load_cases(phase_field_1nxyz_flat):
         M_fun = M_fun_Jacobi
 
     elif preconditioner_type == 'Green_Jacobi':
-        K_diag_alg = discretization.get_preconditioner_Jacobi_mugrid(
-            material_data_field_ijklqxyz=material_data_field_C_0_rho_ijklqxyz)
+        K_diag_alg = preconditioners.jacobi_inverse_sqrt(discretization, material=material_data_field_C_0_rho_ijklqxyz)
 
         def M_fun_Green_Jacobi(x, Px):
             discretization.fft.communicate_ghosts(x)

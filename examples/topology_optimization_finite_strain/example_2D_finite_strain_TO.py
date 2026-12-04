@@ -247,8 +247,8 @@ def update_tangent(scaling=True):
     global jacobi_diagonal
     material.get_algorithmic_tangent(F_field, A_field)
     if scaling and preconditioner_type == 'Green_Jacobi':
-        jacobi_diagonal = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=A_field,
-                                                                         formulation='finite_strain')
+        jacobi_diagonal = preconditioners.jacobi_inverse_sqrt(discretization, material=A_field,
+                                                              formulation='finite_strain')
 
 
 def solve_cg(rhs, x, rtol):

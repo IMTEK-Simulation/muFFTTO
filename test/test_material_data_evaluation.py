@@ -16,7 +16,7 @@ import warnings
 import numpy as np
 import pytest
 
-from muFFTTO import domain, material_models, solvers, tensor_operations
+from muFFTTO import domain, material_models, preconditioners, solvers, tensor_operations
 from muFFTTO import topology_optimization as to
 from muFFTTO import topology_optimization_conductivity as toc
 
@@ -271,7 +271,7 @@ def test_solve_entry_points_check_symmetry():
         disc.get_rhs_mugrid(material_data_field_ijklqxyz=A, macro_gradient_field_ijqxyz=E_field,
                             rhs_inxyz=rhs)
     with pytest.raises(ValueError):
-        disc.get_preconditioner_Green_mugrid(reference_material_data_ijkl=np.array([[2.0, 0.5], [0.1, 1.0]]))
+        preconditioners.green_symbol(disc, np.array([[2.0, 0.5], [0.1, 1.0]]))
 
 
 # ---------------------------------------------------------------------------

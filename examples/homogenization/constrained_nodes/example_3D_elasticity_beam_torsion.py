@@ -251,8 +251,8 @@ def update_preconditioner(x):
     C_field.s[:, :, :, :, :, vacuum_pixels] = 0.0
     tangent_cache['x'] = None  # C_field was overwritten outside hessp
     # zero_threshold = 0: nodes with a zero diagonal (vacuum) are not moved by the preconditioner
-    jacobi_field = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=C_field,
-                                                                   formulation=formulation, zero_threshold=0.0)
+    jacobi_field = preconditioners.jacobi_inverse_sqrt(discretization, material=C_field, formulation=formulation,
+                                                       zero_threshold=0.0)
 
 
 def precond(r):

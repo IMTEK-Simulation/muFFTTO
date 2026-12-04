@@ -78,7 +78,7 @@ def K_fun(x, Ax):
 green_ref = preconditioners.Green(discretization, conductivity_ref, name='green_reference')
 green_identity = preconditioners.Green(discretization, np.eye(dim), name='green_identity')
 # Jacobi: D^-1/2 with D the diagonal of the system matrix
-jacobi = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=material_data_field_A)
+jacobi = preconditioners.jacobi_inverse_sqrt(discretization, material=material_data_field_A)
 temp_1 = discretization.get_unknown_size_field(name='preconditioner_temp_1')
 temp_2 = discretization.get_unknown_size_field(name='preconditioner_temp_2')
 

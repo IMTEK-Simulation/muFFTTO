@@ -55,7 +55,7 @@ MMA
 import numpy as np
 from mpi4py import MPI
 
-from muFFTTO import solvers
+from muFFTTO import preconditioners, solvers
 
 try:
     from scipy.optimize import OptimizeResult
@@ -209,9 +209,7 @@ def solve_finite_strain_newton_cg(
     # ------------------------------------------------------------------
     # build Green preconditioner (displacement-independent, built once)
     # ------------------------------------------------------------------
-    preconditioner = discretization.get_preconditioner_Green_mugrid(
-        reference_material_data_ijkl=reference_material_data_ijkl
-    )
+    preconditioner = preconditioners.green_symbol(discretization, reference_material_data_ijkl)
 
     # ------------------------------------------------------------------
     # helper: apply preconditioner
@@ -220,28 +218,17 @@ def solve_finite_strain_newton_cg(
         # Px = M_Green^{-1} x, applied in Fourier space; ghosts of the input
         # are refreshed first so that the nodal stencil sees periodic data
         discretization.fft.communicate_ghosts(x)
-        discretization.apply_preconditioner_mugrid(
-            preconditioner_Fourier_fnfnqks=preconditioner,
-            input_nodal_field_fnxyz=x,
-            output_nodal_field_fnxyz=Px
-        )
+        preconditioners.apply_green_symbol(discretization, preconditioner, x, Px)
 
     def apply_green_jacobi_preconditioner(x, Px):
         # Px = D M_Green^{-1} D x with the Jacobi scaling D = K_diag computed
         # from the current tangent. NOTE: K_diag (and the scratch field) are
         # recomputed at every application, i.e. in every CG iteration.
-        K_diag = discretization.get_preconditioner_Jacobi_mugrid(
-            material_data_field_ijklqxyz=tangent_field,
-            formulation=formulation
-        )
+        K_diag = preconditioners.jacobi_inverse_sqrt(discretization, material=tangent_field, formulation=formulation)
         x_scaled = discretization.get_unknown_size_field(name='x_scaled')
         x_scaled.s[...] = K_diag.s * x.s
         discretization.fft.communicate_ghosts(x_scaled)
-        discretization.apply_preconditioner_mugrid(
-            preconditioner_Fourier_fnfnqks=preconditioner,
-            input_nodal_field_fnxyz=x_scaled,
-            output_nodal_field_fnxyz=Px
-        )
+        preconditioners.apply_green_symbol(discretization, preconditioner, x_scaled, Px)
         Px.s[...] = K_diag.s * Px.s
         discretization.fft.communicate_ghosts(Px)
 

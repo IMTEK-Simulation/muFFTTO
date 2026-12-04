@@ -596,7 +596,7 @@ The code (`muFFTTO.preconditioners`, every preconditioner a callable `P(r, z)`):
   `muGrid.Preconditioners.make_reference_stiffness_preconditioner`, assembled from the impulse response of
   muFFTTO's $K^{\rm ref}$ (any element and formulation). Several nodes per pixel, or a regular reference
   (`invert_zero_mode`, e.g. the damage operator with its mass term, given as `operator`): muFFTTO's block inverse,
-  `Discretization.get_preconditioner_Green_mugrid` + `apply_preconditioner_mugrid`, which apply $K^{\rm ref}$ to a
+  `preconditioners.green_symbol` + `preconditioners.apply_green_symbol`, which apply $K^{\rm ref}$ to a
   unit impulse at DOF `(f, n)` of the origin pixel, FFT the response and invert each block.
 * `preconditioners.Jacobi`, `preconditioners.GreenJacobi` ($D^{-1/2} G D^{-1/2}$, muGrid's
   `GreenJacobiPreconditioner`; reference $2\mu\,\mathbb I_{\rm sym}$, `preconditioners.isotropic_identity`) with
@@ -620,14 +620,14 @@ The code (`muFFTTO.preconditioners`, every preconditioner a callable `P(r, z)`):
 
 ### 5.5 Jacobi and Green–Jacobi preconditioners
 
-* `get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz, formulation=None)`
-  returns the field `'jacobi_diagonal_inxyz'` holding $D^{-1/2}$, where
+* `preconditioners.jacobi_inverse_sqrt(discretization, material, formulation=None)`
+  returns the field `'jacobi_inverse_sqrt'` holding $D^{-1/2}$, where
   $D = \mathrm{diag}(K)$. It never assembles $K$. Instead it applies
   $K$ to **Dirac combs**: ones on every second pixel in each direction, for
   one component at a time. Linear-element stencils reach only one pixel
   away, so the response at the comb points equals $K_{ii}$. This takes
-  $f\cdot 2^d$ operator applications, needs even grid sizes, and assumes one
-  node per pixel. Zero diagonal entries (pure void) are replaced by
+  $f\cdot 2^d$ operator applications ($f\cdot n\cdot 2^d$ with $n$ nodes per
+  pixel, e.g. Q2) and needs even grid sizes. Zero diagonal entries (pure void) are replaced by
   `zero_threshold`.
 * Jacobi alone: `Px = D^{-1/2} * D^{-1/2} * x` (see `M_fun_Jacobi` in the
   TO examples).
@@ -1641,8 +1641,8 @@ Variable names carry their array layout as a suffix. For example,
 | scalar at quadrature points ($\lambda$, $\mu$, $\det F$, $\rho(x_q)$) | `[1, 1, q, x, y(, z)]` | `get_quad_field_scalar` |
 | conductivity tensor | `[d, d, q, x, y(, z)]` | `get_material_data_size_field_mugrid` |
 | stiffness / tangent | `[d, d, d, d, q, x, y(, z)]` | `get_material_data_size_field_mugrid` |
-| Green preconditioner | `[f, n, f, n, ξ...]` (complex) | `get_preconditioner_Green_mugrid` |
-| Jacobi scaling $D^{-1/2}$ | `[f, n, x, y(, z)]` | `get_preconditioner_Jacobi_mugrid` |
+| Green preconditioner | `[f, n, f, n, ξ...]` (complex) | `preconditioners.green_symbol` |
+| Jacobi scaling $D^{-1/2}$ | `[f, n, x, y(, z)]` | `preconditioners.jacobi_inverse_sqrt` |
 | gradient stencil `B_grad_at_pixel_dqnijk` | `[d, q, n, 2, 2(, 2)]` | element data |
 
 ### 10.3 Glossary
