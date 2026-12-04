@@ -13,7 +13,7 @@ For background, see the theory notes:
 [FE on a pixel grid](../theory.md#4-finite-element-discretization-on-a-pixel-grid),
 [linear system & preconditioner](../theory.md#5-assembling-and-solving-the-linear-system),
 [effective properties](../theory.md#6-effective-homogenized-properties),
-[array conventions](../theory.md#9-notation-and-array-conventions).
+[array conventions](../theory.md#10-notation-and-array-conventions).
 The conductivity page ([homogenization_conductivity.md](homogenization_conductivity.md)) explains the
 common machinery (Green preconditioner, ghosts, MPI) in more detail. This page focuses on what changes for
 vector-valued unknowns.
@@ -100,29 +100,29 @@ $$
 ### 1. Unit cell and discretization
 
 ```python
-problem_type = 'elasticity'                                     # :16
-element_type = 'bilinear_rectangle'                             # :18
-formulation = 'small_strain'                                    # :19 (informational; see K_fun)
-domain_size = [1, 1]; number_of_pixels = (32, 32)               # :21-22
-my_cell = domain.PeriodicUnitCell(domain_size=domain_size, problem_type=problem_type)   # :24
-discretization = domain.Discretization(cell=my_cell, nb_of_pixels_global=number_of_pixels, ...)  # :27
-print(f'{MPI.COMM_WORLD.rank:6} ... {discretization.fft.subdomain_locations}')         # :32
+problem_type = 'elasticity'                                     # :17
+element_type = 'bilinear_rectangle'                             # :19
+formulation = 'small_strain'                                    # :20 (informational; see K_fun)
+domain_size = [1, 1]; number_of_pixels = (32, 32)               # :22-23
+my_cell = domain.PeriodicUnitCell(domain_size=domain_size, problem_type=problem_type)   # :25
+discretization = domain.Discretization(cell=my_cell, nb_of_pixels_global=number_of_pixels, ...)  # :28
+print(f'{MPI.COMM_WORLD.rank:6} ... {discretization.fft.subdomain_locations}')         # :33
 ```
 
 - With `problem_type='elasticity'`, the unknown is the displacement fluctuation $\tilde{\mathbf{u}}$, with
   $d$ components per node (layout `[d, n, x, y]`).
 - `bilinear_rectangle` is the Q4 element with 2×2 Gauss points and one node per pixel.
-- Line `:32` prints how each MPI rank's subdomain sits in the global grid: global grid, local grid, offset.
+- Line `:33` prints how each MPI rank's subdomain sits in the global grid: global grid, local grid, offset.
 
 ### 2. Microstructure and Lamé fields at quadrature points
 
 ```python
-phase_field.s[0, 0] = microstructure_library.get_geometry(..., microstructure_name='square_inclusion', ...)  # :40
-matrix_mask = phase_field.s[0, 0] > 0; inc_mask = phase_field.s[0, 0] == 0               # :43-44
-K_0, G_0 = material_models.get_bulk_and_shear_modulus(E=1, poisson=0.2)                 # :51
-lam, mu = material_models.get_lame_parameters_from_bulk_and_shear(K_0, G_0, dim=2)      # :52
-lam_11qxyz = discretization.get_quad_field_scalar(name='lam_first_lame')                 # :56
-lam_11qxyz.s[..., matrix_mask] = mat_contrast_2 * lam                                    # :60
+phase_field.s[0, 0] = microstructure_library.get_geometry(..., microstructure_name='square_inclusion', ...)  # :41
+matrix_mask = phase_field.s[0, 0] > 0; inc_mask = phase_field.s[0, 0] == 0               # :44-45
+K_0, G_0 = material_models.get_bulk_and_shear_modulus(E=1, poisson=0.2)                 # :52
+lam, mu = material_models.get_lame_parameters_from_bulk_and_shear(K_0, G_0, dim=2)      # :53
+lam_11qxyz = discretization.get_quad_field_scalar(name='lam_first_lame')                 # :57
+lam_11qxyz.s[..., matrix_mask] = mat_contrast_2 * lam                                    # :61
 ...
 ```
 
@@ -134,10 +134,10 @@ lam_11qxyz.s[..., matrix_mask] = mat_contrast_2 * lam                           
 
 ```python
 material = material_models.LinearElastic(discretization=discretization,
-                                         lam_1qxyz=lam_11qxyz, mu_1qxyz=mu_11qxyz, ...)   # :66
-material_data_field_C_0 = discretization.get_material_data_size_field_mugrid(name='elastic_tensor')  # :70
-strain_ijqxyz = discretization.get_strain_sized_field(name='macro_gradient_field')           # :73
-material.get_algorithmic_tangent(strain_ijqxyz, material_data_field_C_0)                   # :75
+                                         lam_1qxyz=lam_11qxyz, mu_1qxyz=mu_11qxyz, ...)   # :67
+material_data_field_C_0 = discretization.get_material_data_size_field_mugrid(name='elastic_tensor')  # :71
+strain_ijqxyz = discretization.get_strain_sized_field(name='macro_gradient_field')           # :74
+material.get_algorithmic_tangent(strain_ijqxyz, material_data_field_C_0)                   # :76
 ```
 
 `get_algorithmic_tangent` fills the field `[i, j, k, l, q, x, y]` with
@@ -150,17 +150,17 @@ The strain argument is only used to infer the dimension, because the model is li
 def K_fun(x, Ax):
     discretization.apply_system_matrix_mugrid(material_data_field=material_data_field_C_0,
                                               input_field_inxyz=x, output_field_inxyz=Ax,
-                                              formulation='small_strain')               # :82
+                                              formulation='small_strain')               # :81
     discretization.fft.communicate_ghosts(Ax)
-elastic_C_ref = material_models.get_elastic_material_tensor(dim=2, K=K_0, mu=G_0, kind='linear')  # :90
-preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=elastic_C_ref)  # :94
+elastic_C_ref = material_models.get_elastic_material_tensor(dim=2, K=K_0, mu=G_0, kind='linear')  # :89
+preconditioner = preconditioners.Green(discretization, elastic_C_ref)  # :93
 ```
 
 - **System operator.** `formulation='small_strain'` makes the operator use the symmetrized gradient
   $\nabla^s$, so it computes $\mathsf{K}\mathbf{x}=\mathsf{B}_s^\top\mathsf{W}\mathsf{C}\mathsf{B}_s\mathbf{x}$.
 - **Preconditioner.** For elasticity, the Green preconditioner inverts a $d\times d$ block per wave
   vector. The reference material is the unscaled (soft-phase) isotropic stiffness.
-- **Right-hand side.** `get_rhs_mugrid` (`:132`) computes $-\mathsf{B}^\top\mathsf{W}\mathsf{C}:\mathbf{E}$.
+- **Right-hand side.** `get_rhs_mugrid` (`:122`) computes $-\mathsf{B}^\top\mathsf{W}\mathsf{C}:\mathbf{E}$.
   $\mathbb{C}$ has minor symmetries, so a non-symmetric unit load $\mathbf{e}_0\otimes\mathbf{e}_1$ acts like
   its symmetric part.
 
@@ -168,16 +168,16 @@ preconditioner = discretization.get_preconditioner_Green_mugrid(reference_materi
 
 ```python
 for i in range(dim):
-    for j in range(dim):                                                                # :123-124
-        macro_gradient_ij = np.zeros([dim, dim]); macro_gradient_ij[i, j] = 1          # :126-127
+    for j in range(dim):                                                                # :113-114
+        macro_gradient_ij = np.zeros([dim, dim]); macro_gradient_ij[i, j] = 1          # :116-117
         discretization.get_macro_gradient_field_mugrid(macro_gradient_ij=macro_gradient_ij,
-                                                       macro_gradient_field_ijqxyz=macro_gradient_field)  # :129
+                                                       macro_gradient_field_ijqxyz=macro_gradient_field)  # :119
         discretization.get_rhs_mugrid(material_data_field_ijklqxyz=material_data_field_C_0,
                                       macro_gradient_field_ijqxyz=macro_gradient_field,
-                                      rhs_inxyz=rhs_field)                             # :132
+                                      rhs_inxyz=rhs_field)                             # :122
         Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
-                                    hessp=K_fun, b=rhs_field, x=solution_field, prec=M_fun,
-                                    tol=1e-6, maxiter=2000, callback=callback)         # :136
+                                    hessp=K_fun, b=rhs_field, x=solution_field, prec=preconditioner.apply,
+                                    tol=1e-6, maxiter=2000, callback=callback)         # :126
 ```
 
 - **Stopping criterion.** The `tol=` argument of muGrid's CG is deprecated. Passing it selects a purely
@@ -191,22 +191,22 @@ for i in range(dim):
 ```python
 if discretization.communicator.size == 1:
     x_plot_ixyz = visualization_utils.get_deformed_grid_coords_two_dim(discretization,
-                    macro_gradient_ij=macro_gradient_ij, displacement_fluctuation=solution_field)  # :151
+                    macro_gradient_ij=macro_gradient_ij, displacement_fluctuation=solution_field)  # :141
     visualization_utils.plot_field_on_grid(coordinates_for_plot=x_plot_ixyz,
-                                           field_to_plot=solution_field.s[0, 0], ...)               # :155
+                                           field_to_plot=solution_field.s[0, 0], ...)               # :145
 homogenized_C_ijkl[:, :, i, j] = discretization.get_homogenized_stress_mugrid(
     material_data_field_ijklqxyz=material_data_field_C_0, displacement_field_inxyz=solution_field,
-    macro_gradient_field_ijqxyz=macro_gradient_field, formulation='small_strain')                   # :167
-print(... material_models.compute_Voigt_notation_4order(homogenized_C_ijkl) ...)                    # :176
+    macro_gradient_field_ijqxyz=macro_gradient_field, formulation='small_strain')                   # :157
+print(... material_models.compute_Voigt_notation_4order(homogenized_C_ijkl) ...)                    # :166
 ```
 
-- **Plots (`:151-164`).** In serial, $\tilde u_x$ and $\tilde u_y$ are drawn on the deformed grid
+- **Plots (`:141-154`).** In serial, $\tilde u_x$ and $\tilde u_y$ are drawn on the deformed grid
   $\mathbf{x}+\mathbf{E}\mathbf{x}+\tilde{\mathbf{u}}$. The plotting code is wrapped in a bare
   `try/except`.
-- **Effective stiffness (`:167`).** `get_homogenized_stress_mugrid` computes the volume-averaged stress
+- **Effective stiffness (`:157`).** `get_homogenized_stress_mugrid` computes the volume-averaged stress
   $\langle\mathbb{C}:(\mathbf{E}+\nabla^s\tilde{\mathbf{u}})\rangle$ and reduces it over all MPI ranks. For
   $\mathbf{E}=\mathbf{e}_i\otimes\mathbf{e}_j$ this is the slice $\mathbb{C}^{\mathrm{eff}}_{ij\,\cdot\,\cdot}$.
-- **Output (`:176`).** Rank 0 prints the $3\times3$ Voigt matrix.
+- **Output (`:166`).** Rank 0 prints the $3\times3$ Voigt matrix.
 - **Energy.** The homogenized energy is not computed. `get_homogenized_energy_mugrid` is available for that.
 
 For reference, one serial run with the default settings printed
@@ -227,7 +227,7 @@ mpirun -n 4 python examples/homogenization/small_strain_elasticity/example_2D_ho
 The same MPI rules apply as for conductivity:
 
 - the grid is split by the FFT engine;
-- ghost layers are refreshed in `K_fun` and `M_fun`;
+- ghost layers are refreshed in `K_fun`;
 - reductions are collective;
 - plots run only on a single rank.
 
@@ -237,12 +237,12 @@ To run headless, set `MPLBACKEND=Agg`. Otherwise `plt.show()` blocks after each 
 
 | Parameter | Line | Meaning |
 |---|---|---|
-| `element_type` | `:18` | `'bilinear_rectangle'`, `'biquadratic_rectangle'`, `'linear_triangles'` (the alternatives are listed in a comment) |
-| `number_of_pixels` | `:22` | Resolution |
-| `geometry_ID` | `:37` | Microstructure name for `get_geometry` |
-| `mat_contrast`, `mat_contrast_2` | `:48-49` | Inclusion and matrix stiffness multipliers |
-| `E`, `poisson` | `:51` | Base Young's modulus and Poisson ratio (also the preconditioner reference) |
-| `tol`, `maxiter` | `:143-144` | CG stopping (absolute, see above) |
+| `element_type` | `:19` | `'bilinear_rectangle'`, `'biquadratic_rectangle'`, `'linear_triangles'` (the alternatives are listed in a comment) |
+| `number_of_pixels` | `:23` | Resolution |
+| `geometry_ID` | `:38` | Microstructure name for `get_geometry` |
+| `mat_contrast`, `mat_contrast_2` | `:49-50` | Inclusion and matrix stiffness multipliers |
+| `E`, `poisson` | `:52` | Base Young's modulus and Poisson ratio (also the preconditioner reference) |
+| `tol`, `maxiter` | `:133-134` | CG stopping (absolute, see above) |
 
 ---
 
@@ -254,27 +254,27 @@ This script never stores the 4th-order tensor field $\mathbb{C}_q$ (`[d,d,d,d,q,
 Instead, the constitutive law is a function:
 
 ```python
-lam_0, mu_0 = material_models.get_lame_parameters(E=1, poisson=0.2)                     # :36
-def constitutive_model(strain, stress):                                                 # :68
+lam_0, mu_0 = material_models.get_lame_parameters(E=1, poisson=0.2)                     # :37
+def constitutive_model(strain, stress):                                                 # :69
     material_models.linear_isotropic_elasticity_stress_from_strain_lame(
         strain_ijqxyz=strain, lam_1qxyz=lam_1qxyz, mu_1qxyz=mu_1qxyz, output_stress_ijqxyz=stress)
 def K_fun(x, Ax):
     discretization.apply_system_matrix_mugrid_explicit_stress(constitutive=constitutive_model, ...,
-                                                              formulation='small_strain')   # :76
+                                                              formulation='small_strain')   # :77
 ```
 
 | Step | Function | Lines |
 |---|---|---|
-| $\mathsf{K}\mathbf{x}=\mathsf{B}_s^\top\mathsf{W}\,\boldsymbol\sigma(\mathsf{B}_s\mathbf{x})$ | `apply_system_matrix_mugrid_explicit_stress` | `:76` |
-| $\mathbf{b}=-\mathsf{B}^\top\mathsf{W}\,\boldsymbol\sigma(\mathbf{E})$ | `get_rhs_explicit_stress_mugrid` | `:126` |
-| $\langle\boldsymbol\sigma(\mathbf{E}+\nabla^s\tilde{\mathbf{u}})\rangle$ | `get_homogenized_stress_mugrid_explicit_stress` | `:170` |
+| $\mathsf{K}\mathbf{x}=\mathsf{B}_s^\top\mathsf{W}\,\boldsymbol\sigma(\mathsf{B}_s\mathbf{x})$ | `apply_system_matrix_mugrid_explicit_stress` | `:77` |
+| $\mathbf{b}=-\mathsf{B}^\top\mathsf{W}\,\boldsymbol\sigma(\mathbf{E})$ | `get_rhs_explicit_stress_mugrid` | `:117` |
+| $\langle\boldsymbol\sigma(\mathbf{E}+\nabla^s\tilde{\mathbf{u}})\rangle$ | `get_homogenized_stress_mugrid_explicit_stress` | `:161` |
 
 Other differences from the main example:
 
-- `element_type = 'linear_triangles'` (`:18`).
-- $\lambda$ and $\mu$ are set to $(\lambda_0,\mu_0)$ everywhere and multiplied by 100 in the matrix (`:61-65`).
-- The preconditioner uses `get_elastic_tensor_from_lame(lam_0, mu_0)` (`:38`, `:84`).
-- The plots are plain `pcolormesh` with a fixed colour range $[-0.2,0.2]$ (`:141-166`).
+- `element_type = 'linear_triangles'` (`:19`).
+- $\lambda$ and $\mu$ are set to $(\lambda_0,\mu_0)$ everywhere and multiplied by 100 in the matrix (`:62-66`).
+- The preconditioner uses `get_elastic_tensor_from_lame(lam_0, mu_0)` (`:39`, `:85`).
+- The plots are plain `pcolormesh` with a fixed colour range $[-0.2,0.2]$ (`:132-157`).
 
 This variant does **not** give the same $\mathbb{C}^{\mathrm{eff}}$ as the main example. See Known issues.
 
@@ -282,23 +282,23 @@ This variant does **not** give the same $\mathbb{C}^{\mathrm{eff}}$ as the main 
 
 The 3D version of the main example:
 
-- **Grid and cell.** `element_type = 'trilinear_hexahedron'` (`:17`). The cell is **non-cubic**:
-  `domain_size = [4, 3, 5]` (`:20`), discretized with `(17, 17, 17)` voxels (`:21`), so the voxels are
+- **Grid and cell.** `element_type = 'trilinear_hexahedron'` (`:18`). The cell is **non-cubic**:
+  `domain_size = [4, 3, 5]` (`:21`), discretized with `(17, 17, 17)` voxels (`:22`), so the voxels are
   anisotropic.
-- **Microstructure.** `geometry_ID = 'circle_inclusion'` (`:22`). In 3D this is a centred spherical void
+- **Microstructure.** `geometry_ID = 'circle_inclusion'` (`:23`). In 3D this is a centred spherical void
   region (value 0), which gets the inclusion material.
 - **Material.** The material field is set directly from a constant isotropic tensor and then scaled by the
-  masks (`:43-64`). No `LinearElastic` object is used. Its Voigt form is printed twice (`:47`, `:51`).
-- **Load cases.** The fixed `macro_gradient` (`:36`) and the right-hand side built at `:66-76` are later
-  overwritten inside the $3\times3$ load loop (`:110-138`). Only the loop matters.
+  masks (`:44-65`). No `LinearElastic` object is used. Its Voigt form is printed twice (`:48`, `:52`).
+- **Load cases.** The fixed `macro_gradient` (`:37`) and the right-hand side built at `:67-77` are later
+  overwritten inside the $3\times3$ load loop (`:103-131`). Only the loop matters.
 - **Output.** The result is a $6\times6$ Voigt matrix, with index order 11, 22, 33, 23, 13, 12. In serial,
-  each load case also shows mid-plane ($z$) plots of the three displacement components (`:140-171`).
+  each load case also shows mid-plane ($z$) plots of the three displacement components (`:133-164`).
 
 The default settings run in a few seconds in serial.
 
 ### `example_2D_homogenization_finite_strain_elasticity_NeoHookean.py`: Newton–CG at finite strain
 
-**Command line (`:22-39`).**
+**Command line (`:23-40`).**
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -316,50 +316,50 @@ mpirun -n 4 python examples/homogenization/finite_strain_elasticity/example_2D_h
 The script needs `NuMPI` for `save_npy`. It uses `sys.path.append` (`:11`), so an installed `muFFTTO`
 package takes precedence over the repository copy.
 
-**Setup (`:43-165`).**
+**Setup (`:44-166`).**
 
 - **Discretization and microstructure.** `bilinear_rectangle` elements and `formulation='finite_strain'`
-  (`:49-50`), which means the full gradient is used, not $\nabla^s$. The microstructure is the square
-  inclusion: the matrix is soft ($E=1$) and the inclusion is stiff ($E=10$), both with $\nu=0.3$ (`:92-101`).
-- **Lamé parameters.** Computed with the 3D/plane-strain formulas and stored as quadrature fields (`:132-138`).
-- **Material model.** `material_models.NeoHookean` (`:147`).
-- **Preconditioner reference.** `ref_mat` (`:109`) is the *small-strain* isotropic stiffness of the matrix.
+  (`:50-51`), which means the full gradient is used, not $\nabla^s$. The microstructure is the square
+  inclusion: the matrix is soft ($E=1$) and the inclusion is stiff ($E=10$), both with $\nu=0.3$ (`:93-102`).
+- **Lamé parameters.** Computed with the 3D/plane-strain formulas and stored as quadrature fields (`:133-139`).
+- **Material model.** `material_models.NeoHookean` (`:148`).
+- **Preconditioner reference.** `ref_mat` (`:110`) is the *small-strain* isotropic stiffness of the matrix.
   This is the linearization of the Neo-Hookean model at $\mathbf{F}=\mathbf{I}$, so the Green preconditioner
-  (`:177-187`) is built once and reused for all Newton steps.
+  (`:178-180`) is built once and reused for all Newton steps.
 - **Fields.** The script uses separate fields for:
   - $\tilde{\mathbf{u}}$ and $\delta\tilde{\mathbf{u}}$;
   - $\nabla\delta\tilde{\mathbf{u}}$;
-  - $\mathbf{F}$ (`total_strain_field`, initialized to $\mathbf{I}$ at `:170-172`);
+  - $\mathbf{F}$ (`total_strain_field`, initialized to $\mathbf{I}$ at `:171-173`);
   - $\mathbf{P}$, $\mathbb{A}$ and $W$.
 
-**Loading (`:192-199`).** The macroscopic increment is
+**Loading (`:184-191`).** The macroscopic increment is
 $\Delta\bar{\mathbf{F}}=\frac{1}{n_{\mathrm{inc}}}\begin{pmatrix}0&0.8\\0&0.3\end{pmatrix}$.
 After all increments, $\bar{\mathbf{F}}-\mathbf{I}$ has simple shear $0.8$ in component $F_{01}$ and a stretch of $0.3$ in $F_{11}$.
 
-**Increment loop (`:219-381`).** Each increment:
+**Increment loop (`:211-372`).** Each increment:
 
-1. **Predictor (`:225-238`).** Adds $\Delta\bar{\mathbf{F}}$ to $\mathbf{F}$ at every quadrature point.
+1. **Predictor (`:217-230`).** Adds $\Delta\bar{\mathbf{F}}$ to $\mathbf{F}$ at every quadrature point.
    Evaluates $\mathbf{P}$ and $\mathbb{A}$. Assembles the residual
    $\mathbf{b}=-\mathsf{B}^\top\mathsf{W}\mathbf{P}$ with `apply_gradient_transposed_operator_mugrid(..., apply_weights=True)`.
-2. **Newton loop (`:257-369`).** Each step:
+2. **Newton loop (`:249-360`).** Each step:
    - solves $\mathsf{B}^\top\mathsf{W}\mathbb{A}\mathsf{B}\,\delta\tilde{\mathbf{u}}=\mathbf{b}$ with
-     `solvers.conjugate_gradients` (`:278`), with absolute `tol=1e-5` and `maxiter=1000`. `K_fun`
+     `solvers.conjugate_gradients` (`:270`), with absolute `tol=1e-5` and `maxiter=1000`. `K_fun`
      uses the current tangent field;
    - updates $\mathbf{F}\leftarrow\mathbf{F}+\mathsf{B}\delta\tilde{\mathbf{u}}$ and
-     $\tilde{\mathbf{u}}\leftarrow\tilde{\mathbf{u}}+\delta\tilde{\mathbf{u}}$ (`:301-312`);
-   - re-evaluates $\mathbf{P}$, $\mathbb{A}$ and $W$, and recomputes the residual (`:315-330`).
+     $\tilde{\mathbf{u}}\leftarrow\tilde{\mathbf{u}}+\delta\tilde{\mathbf{u}}$ (`:293-304`);
+   - re-evaluates $\mathbf{P}$, $\mathbb{A}$ and $W$, and recomputes the residual (`:307-322`).
 
-   Newton stops when $\|\mathsf{B}\delta\tilde{\mathbf{u}}\|/\|\mathbf{F}\|<10^{-8}$, or after 100 iterations (`:366-369`).
-3. **Plot (`:370-381`).** In serial only, plots one tangent component $\mathbb{A}_{0000}$ at the first
+   Newton stops when $\|\mathsf{B}\delta\tilde{\mathbf{u}}\|/\|\mathbf{F}\|<10^{-8}$, or after 100 iterations (`:357-360`).
+3. **Plot (`:361-372`).** In serial only, plots one tangent component $\mathbb{A}_{0000}$ at the first
    quadrature point on the deformed grid.
 
 **Outputs.**
 
 | Output | Location |
 |---|---|
-| Per Newton iteration (when saving is on): the pixel-averaged $\tilde{\mathbf{u}}$, $W$ and $\mathbf{P}$ | `.npy` files in `finite_strain_elasticity/exp_data/<script>/Nx=..Ny=.._Green/` (`:343-363`) |
-| Total CG and Newton iteration counts and timing | printed (`:393-400`) |
-| Run summary: parameters, the history of $\|\nabla\delta\tilde{\mathbf{u}}\|$ and the counters | `info_log_final.npz` (`:401`) |
+| Per Newton iteration (when saving is on): the pixel-averaged $\tilde{\mathbf{u}}$, $W$ and $\mathbf{P}$ | `.npy` files in `finite_strain_elasticity/exp_data/<script>/Nx=..Ny=.._Green/` (`:334-354`) |
+| Total CG and Newton iteration counts and timing | printed (`:384-391`) |
+| Run summary: parameters, the history of $\|\nabla\delta\tilde{\mathbf{u}}\|$ and the counters | `info_log_final.npz` (`:392`) |
 
 No homogenized stress or effective tangent is computed. The library function
 `muFFTTO.solvers_nonlinear.solve_finite_strain_newton_cg` implements the same Newton–CG scheme as a
@@ -370,10 +370,10 @@ reusable routine, but this example does not call it.
 | Parameter | Lines |
 |---|---|
 | Grid size and increments | `-n`, `-inc` |
-| Material constants | `:92-101` |
-| Load direction and magnitude | `:193-194` |
-| CG tolerance | `:285` |
-| Newton tolerance and cap | `:366-368` |
+| Material constants | `:93-102` |
+| Load direction and magnitude | `:185-186` |
+| CG tolerance | `:277` |
+| Newton tolerance and cap | `:357-359` |
 
 ### `example_3D_homogenization_finite_strain_elasticity_NeoHookean.py`
 

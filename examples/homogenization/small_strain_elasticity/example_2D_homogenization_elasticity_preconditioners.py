@@ -7,6 +7,7 @@ import time
 from mpi4py import MPI
 
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import microstructure_library
 from muFFTTO import material_models
 from muFFTTO import solvers
@@ -100,42 +101,36 @@ def K_fun(x, Ax):
     discretization.fft.communicate_ghosts(Ax)
 
 
-# Green operators; every Green operator on one discretization needs its own field name
-green_ref = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_ref,
-                                                           name='green_reference')
-green_2muI = discretization.get_preconditioner_Green_mugrid(
-    reference_material_data_ijkl=2 * G_0 * np.einsum('ik,jl->ijkl', np.eye(dim), np.eye(dim)),
-    name='green_2muI')
+# Green operators (the inverse of the stiffness of a homogeneous reference material, block-diagonal in Fourier
+# space); every Green operator on one discretization needs its own name
+green_ref = preconditioners.Green(discretization, C_ref, name='green_reference')
+two_mu_identity = 2 * G_0 * np.einsum('ik,jl->ijkl', np.eye(dim), np.eye(dim))
+green_2muI = preconditioners.Green(discretization, two_mu_identity, name='green_2muI')
+# Jacobi: D^-1/2 with D the diagonal of the system matrix
 jacobi = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=material_data_field_C)
 temp_1 = discretization.get_unknown_size_field(name='preconditioner_temp_1')
 temp_2 = discretization.get_unknown_size_field(name='preconditioner_temp_2')
 
 
-def apply_green(green, x, Px):
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
-
-
 def M_Green(x, Px):
-    apply_green(green_ref, x, Px)
+    green_ref.apply(x, Px)
 
 
 def M_Green_Jacobi(x, Px):
+    """D^-1/2 G D^-1/2 x (the library class: preconditioners.GreenJacobi)"""
     temp_1.s[...] = jacobi.s * x.s
-    apply_green(green_2muI, temp_1, Px)
+    green_2muI.apply(temp_1, Px)
     Px.s[...] *= jacobi.s
 
 
 def M_dual(x, Px):
-    apply_green(green_ref, x, temp_1)
+    """G K_dual G x, K_dual the stiffness of the dual material (the library class: preconditioners.Dual)"""
+    green_ref.apply(x, temp_1)
     discretization.apply_system_matrix_mugrid(material_data_field=material_data_field_dual,
                                               input_field_inxyz=temp_1,
                                               output_field_inxyz=temp_2,
                                               formulation=formulation)
-    discretization.fft.communicate_ghosts(temp_2)
-    apply_green(green_ref, temp_2, Px)
+    green_ref.apply(temp_2, Px)
 
 
 M_fun = {'Green': M_Green, 'Green_Jacobi': M_Green_Jacobi, 'dual': M_dual}[preconditioner_type]

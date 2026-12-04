@@ -57,7 +57,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../.
 import numpy as np
 from mpi4py import MPI
 
-from muFFTTO import density_filter, domain, geometry, io_utils, material_models, solvers, topology_optimization
+from muFFTTO import density_filter, domain, geometry, io_utils, material_models, preconditioners, solvers
+from muFFTTO import topology_optimization
 from muFFTTO import solvers_nonlinear
 
 parser = argparse.ArgumentParser(description='linear elastic TO from a bow-tie initial design')
@@ -206,7 +207,7 @@ adjoint_sets = [[discretization.get_unknown_size_field(name=f'adjoint_{d}_{k}') 
                 for d in range(nb_designs)]
 displacements, adjoints = displacement_sets[0], adjoint_sets[0]         # the active set
 
-green_preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_solid)
+green = preconditioners.Green(discretization, C_solid)
 
 # density filter + projection (--regularization filter): design rho -> physical density rho_bar
 use_filter = arguments.regularization == 'filter'
@@ -252,13 +253,11 @@ def apply_preconditioner(x, Px):
         discretization.fft.communicate_ghosts(Px)
         return
     if arguments.preconditioner == 'green':
-        discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green_preconditioner,
-                                                   input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=Px)
+        green.apply(x, Px)
         discretization.fft.communicate_ghosts(Px)
         return
     x_jacobi.s[...] = jacobi_diagonal.s * x.s
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green_preconditioner,
-                                               input_nodal_field_fnxyz=x_jacobi, output_nodal_field_fnxyz=Px)
+    green.apply(x_jacobi, Px)
     Px.s[...] = jacobi_diagonal.s * Px.s
     discretization.fft.communicate_ghosts(Px)
 

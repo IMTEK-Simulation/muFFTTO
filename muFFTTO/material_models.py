@@ -20,7 +20,7 @@ Plain-numpy helpers (single material point, no fields):
   :func:`get_lame_parameters`, :func:`get_lame_parameters_from_bulk_and_shear`.
 * Stiffness tensors: :func:`get_elastic_material_tensor`,
   :func:`get_elastic_tensor_from_lame`,
-  :func:`get_orthotropic_stiffness_tensor_plane_strain`,
+  :func:`get_orthotropic_stiffness_tensor_plane_stress`, :func:`get_orthotropic_stiffness_tensor_plane_strain`,
   :func:`get_elastic_tangent` (Voigt matrices).
 * :func:`linear_isotropic_elasticity_stress_from_strain_lame` -- field-based
   stress evaluation without a material object.
@@ -761,16 +761,20 @@ def get_lame_parameters(E, poisson):
 def get_lame_parameters_from_bulk_and_shear(K, G, dim):
     """
     Convert bulk modulus K and shear modulus G to the Lame parameters
-    (lambda, mu) for an isotropic linear elastic material, valid in
-    2D (plane strain) or 3D.
+    (lambda, mu) for an isotropic linear elastic material, in 3D or in 2D
+    plane strain.
 
     mu     = G
-    lambda = K - (2/dim) * G
+    lambda = K - 2/3 G
+
+    K is the (3D) bulk modulus in both cases, the one of
+    :func:`get_bulk_and_shear_modulus` and :func:`get_elastic_material_tensor`:
+    plane strain keeps the Lame parameters of the material.
 
     Parameters
     ----------
     K : float
-        Bulk modulus.
+        Bulk modulus (3D).
     G : float
         Shear modulus.
     dim : int
@@ -790,16 +794,15 @@ def get_lame_parameters_from_bulk_and_shear(K, G, dim):
 
     Notes
     -----
-    For dim = 2, K is interpreted as the 2D (in-plane) bulk modulus
-    K_2D = lambda + mu, so lambda = K - G. This is NOT the same as using the 3D
-    bulk modulus in plane strain (where lambda = K_3D - 2/3 G); make sure the
-    supplied K matches the intended definition.
+    Until 2026-12 the 2D case used lambda = K - G, i.e. K as the in-plane bulk
+    modulus K_2D = lambda + mu; combined with the 3D K of
+    :func:`get_bulk_and_shear_modulus` this gave the wrong material.
     """
     if dim not in (2, 3):
         raise ValueError(f"dim must be 2 or 3, got {dim}")
 
     mu = G
-    lam = K - (2.0 / dim) * G
+    lam = K - (2.0 / 3.0) * G
     return lam, mu
 
 
@@ -932,9 +935,19 @@ def get_elastic_tensor_from_lame(dim, lam, mu):
     return C
 
 
-def get_orthotropic_stiffness_tensor_plane_strain(E1, E2, G12, nu12):
+def _stiffness_tensor_2d(C11, C22, C12, C66):
+    """The 4th-order tensor (2, 2, 2, 2) of an orthotropic in-plane stiffness (axes 1, 2 = x, y)."""
+    C = np.zeros((2, 2, 2, 2))
+    C[0, 0, 0, 0] = C11  # xx-xx
+    C[1, 1, 1, 1] = C22  # yy-yy
+    C[0, 0, 1, 1] = C[1, 1, 0, 0] = C12  # xx-yy and yy-xx
+    C[0, 1, 0, 1] = C[1, 0, 1, 0] = C[0, 1, 1, 0] = C[1, 0, 0, 1] = C66  # xy-xy: sigma_12 = 2 G12 eps_12
+    return C
+
+
+def get_orthotropic_stiffness_tensor_plane_stress(E1, E2, G12, nu12):
     """
-    Assemble the stiffness matrix for an orthotropic material in 2D plane strain.
+    The reduced stiffness of an orthotropic material in 2D plane stress (sigma_33 = 0).
 
     Parameters:
         E1 (float): Young's modulus in the x-direction.
@@ -947,33 +960,43 @@ def get_orthotropic_stiffness_tensor_plane_strain(E1, E2, G12, nu12):
         (not a 3x3 Voigt matrix; use compute_Voigt_notation_4order for that).
 
     Notes:
-        Entries filled: C_1111 = C11, C_2222 = C22, C_1122 = C_2211 = C12 and
-        all four shear permutations C_1212 = C_2121 = C_1221 = C_2112 = G12,
-        so that sigma_12 = 2 G12 eps_12. The expressions
-        C11 = E1/(1 - nu12 nu21), C12 = nu12 E2/(1 - nu12 nu21) are the
-        reduced (plane-STRESS) orthotropic stiffnesses, despite the function name.
+        C11 = E1/(1 - nu12 nu21), C22 = E2/(1 - nu12 nu21), C12 = nu12 E2/(1 - nu12 nu21), C66 = G12, with
+        nu21 = nu12 E2 / E1 (symmetry nu21 / E2 = nu12 / E1).
     """
-    # Compute nu21 from the symmetry condition nu21 / E2 = nu12 / E1
     nu21 = (nu12 * E2) / E1
-
-    # Stiffness matrix components
     factor = 1 / (1 - nu12 * nu21)
-    C11 = E1 * factor
-    C22 = E2 * factor
-    C12 = nu12 * E2 * factor
-    C66 = G12
+    return _stiffness_tensor_2d(E1 * factor, E2 * factor, nu12 * E2 * factor, G12)
 
-    # Assemble stiffness matrix
-    # Initialize the 4th-order stiffness tensor
-    C = np.zeros((2, 2, 2, 2))
 
-    # Fill tensor components in plane strain
-    C[0, 0, 0, 0] = C11  # xx-xx
-    C[1, 1, 1, 1] = C22  # yy-yy
-    C[0, 0, 1, 1] = C[1, 1, 0, 0] = C12  # xx-yy and yy-xx
-    C[0, 1, 0, 1] = C[1, 0, 1, 0] = C[0, 1, 1, 0] = C[1, 0, 0, 1] = C66  # xy-xy
+def get_orthotropic_stiffness_tensor_plane_strain(E1, E2, G12, nu12, E3=None, nu13=None, nu23=None):
+    """
+    The stiffness of an orthotropic material in 2D plane strain (eps_33 = 0): the in-plane block of the 3D stiffness.
 
-    return C
+    Plane strain needs the out-of-plane constants as well; for the reduced (plane-stress) stiffness use
+    :func:`get_orthotropic_stiffness_tensor_plane_stress`.
+
+    Parameters:
+        E1, E2, E3 (float): Young's moduli in x, y and z.
+        G12 (float): Shear modulus in the xy-plane.
+        nu12, nu13, nu23 (float): Poisson's ratios nu_ij = -eps_j / eps_i under a stress in direction i.
+
+    Returns:
+        np.ndarray: 4th-order stiffness tensor of shape (2, 2, 2, 2).
+
+    Notes:
+        The normal block of the 3D compliance, S_ii = 1/E_i, S_ij = -nu_ij / E_i (symmetric), is inverted; its
+        upper-left 2 x 2 block gives C11, C22, C12; C66 = G12. Isotropic material: C11 = lambda + 2 mu, C12 = lambda.
+        Until 2026-12 this function returned the plane-stress stiffness under its name; called with the plane
+        constants only it now raises.
+    """
+    if E3 is None or nu13 is None or nu23 is None:
+        raise TypeError('get_orthotropic_stiffness_tensor_plane_strain needs E3, nu13 and nu23 (plane strain keeps '
+                        'eps_33 = 0); for the plane-stress stiffness use get_orthotropic_stiffness_tensor_plane_stress')
+    compliance = np.array([[1 / E1, -nu12 / E1, -nu13 / E1],
+                           [-nu12 / E1, 1 / E2, -nu23 / E2],
+                           [-nu13 / E1, -nu23 / E2, 1 / E3]])
+    stiffness = np.linalg.inv(compliance)
+    return _stiffness_tensor_2d(stiffness[0, 0], stiffness[1, 1], stiffness[0, 1], G12)
 
 
 def get_elastic_tangent(E, nu, mode="3D"):

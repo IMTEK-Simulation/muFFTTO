@@ -8,6 +8,7 @@ import time
 from muGrid import Solvers
 
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import microstructure_library
 
 # Example of how to usu muFFTTO to solve the homogenization problem for 2D heat conductivity problem
@@ -67,19 +68,9 @@ def K_fun(x, Ax):
     discretization.fft.communicate_ghosts(Ax)
 
 
-preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=conductivity_C_1)
+# Green preconditioner: the inverse of the stiffness of a homogeneous reference material (block-diagonal in Fourier)
+preconditioner = preconditioners.Green(discretization, conductivity_C_1)
 
-def M_fun(x, Px):
-    """
-    Function to compute the product of the Preconditioner matrix with a vector.
-    The Preconditioner is represented by the convolution operator.
-    """
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
-    #Px.s[...]=x.s[...]*1.
-    discretization.fft.communicate_ghosts(Px)
 
 solution_field = discretization.get_unknown_size_field(name='solution')
 macro_gradient_field = discretization.get_gradient_size_field(name='macro_gradient_field')
@@ -119,7 +110,7 @@ for i in range(dim):
         hessp=K_fun,  # linear operator
         b=rhs_field,  # right-hand side
         x=solution_field,
-        prec=M_fun,
+        prec=preconditioner.apply,
         rtol=1e-6,
         maxiter=2000,
         callback=callback)

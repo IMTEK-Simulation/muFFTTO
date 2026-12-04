@@ -8,6 +8,7 @@ import time
 
 from mpi4py import MPI
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import solvers
 from muFFTTO import topology_optimization
 from muFFTTO import material_models
@@ -78,15 +79,7 @@ elastic_C_void = elastic_C_0 * soft_phase
 # local magnitude, the Green part only the structure)
 green_reference_ijkl = (2 * G_0 * np.einsum('ik,jl->ijkl', np.eye(dim), np.eye(dim))
                         if preconditioner_type == 'Green_Jacobi' else elastic_C_0)
-preconditioner_fnfnqks = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=green_reference_ijkl)
-
-
-def M_fun_Green(x, Px):
-    """Green's operator based preconditioner."""
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner_fnfnqks,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
+green = preconditioners.Green(discretization, green_reference_ijkl)
 
 
 # Define load cases (macroscopic gradients)
@@ -199,7 +192,7 @@ def objective_function_multiple_load_cases(phase_field_1nxyz_flat):
 
     # 4. Configure preconditioner
     if preconditioner_type == 'Green':
-        M_fun = M_fun_Green
+        M_fun = green.apply
     elif preconditioner_type == 'Jacobi':
         K_diag_alg = discretization.get_preconditioner_Jacobi_mugrid(
             material_data_field_ijklqxyz=material_data_field_C_0_rho_ijklqxyz)
@@ -220,10 +213,7 @@ def objective_function_multiple_load_cases(phase_field_1nxyz_flat):
             x_jacobi_temp = discretization.get_unknown_size_field(name='x_jacobi_temp')
 
             x_jacobi_temp.s[...] = K_diag_alg.s * x.s
-            discretization.apply_preconditioner_mugrid(
-                preconditioner_Fourier_fnfnqks=preconditioner_fnfnqks,
-                input_nodal_field_fnxyz=x_jacobi_temp,
-                output_nodal_field_fnxyz=Px)
+            green.apply(x_jacobi_temp, Px)
 
             Px.s[...] = K_diag_alg.s * Px.s
             discretization.fft.communicate_ghosts(Px)
@@ -238,13 +228,11 @@ def objective_function_multiple_load_cases(phase_field_1nxyz_flat):
 
         def M_fun_dual(x, Px):
             discretization.fft.communicate_ghosts(x)
-            discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner_fnfnqks,
-                                                       input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=dual_temp_1)
+            green.apply(x, dual_temp_1)
             discretization.apply_system_matrix_mugrid(material_data_field=dual_material, input_field_inxyz=dual_temp_1,
                                                       output_field_inxyz=dual_temp_2, formulation='small_strain')
             discretization.fft.communicate_ghosts(dual_temp_2)
-            discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner_fnfnqks,
-                                                       input_nodal_field_fnxyz=dual_temp_2, output_nodal_field_fnxyz=Px)
+            green.apply(dual_temp_2, Px)
             discretization.fft.communicate_ghosts(Px)
 
         M_fun = M_fun_dual
@@ -547,7 +535,7 @@ if __name__ == '__main__':
                                                       formulation='small_strain')
 
 
-        M_fun = M_fun_Green
+        M_fun = green.apply
 
         displacement_field = discretization.get_unknown_size_field(name='displacement_field_postprocess')
 

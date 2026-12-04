@@ -11,7 +11,7 @@ For background, see the theory notes:
 [FE on a pixel grid](../theory.md#4-finite-element-discretization-on-a-pixel-grid),
 [linear system & preconditioner](../theory.md#5-assembling-and-solving-the-linear-system),
 [effective properties](../theory.md#6-effective-homogenized-properties),
-[array conventions](../theory.md#9-notation-and-array-conventions).
+[array conventions](../theory.md#10-notation-and-array-conventions).
 
 ## Which PDE is solved
 
@@ -72,19 +72,19 @@ All scripts are linear problems with one load case per spatial direction ($d$ lo
 ### 1. Unit cell and discretization
 
 ```python
-problem_type = 'conductivity'          # :16
-element_type = 'linear_triangles'      # :18
-domain_size = [1, 1]                   # :21
-number_of_pixels = (128, 128)          # :22
-my_cell = domain.PeriodicUnitCell(domain_size=domain_size, problem_type=problem_type)   # :24
+problem_type = 'conductivity'          # :17
+element_type = 'linear_triangles'      # :19
+domain_size = [1, 1]                   # :22
+number_of_pixels = (128, 128)          # :23
+my_cell = domain.PeriodicUnitCell(domain_size=domain_size, problem_type=problem_type)   # :25
 discretization = domain.Discretization(cell=my_cell, nb_of_pixels_global=number_of_pixels,
                                        discretization_type=discretization_type,
-                                       element_type=element_type)                     # :27
+                                       element_type=element_type)                     # :31
 ```
 
-- `PeriodicUnitCell` (`:24`) defines $Y=[0,1)^2$. `problem_type='conductivity'` makes the unknown a
+- `PeriodicUnitCell` (`:25`) defines $Y=[0,1)^2$. `problem_type='conductivity'` makes the unknown a
   scalar field (one component, $f=1$).
-- `Discretization` (`:27`) builds the reference element: shape functions, quadrature and the
+- `Discretization` (`:31`) builds the reference element: shape functions, quadrature and the
   $\mathsf{B}$ stencil. It also creates the distributed `muGrid.FFTEngine` with one ghost layer per side. With
   `linear_triangles` each pixel is split into two linear triangles with one quadrature point each
   (2 quadrature points per pixel). Each pixel owns one node, so the unknown has
@@ -93,26 +93,26 @@ discretization = domain.Discretization(cell=my_cell, nb_of_pixels_global=number_
 ### 2. Material data at quadrature points
 
 ```python
-mat_contrast = 1                                                                  # :34
-mat_contrast_2 = 1e2                                                              # :35
-conductivity_C_1 = np.array([[1., 0], [0, 1.0]])                                  # :36
-material_data_field_C_0 = discretization.get_material_data_size_field_mugrid(name='conductivity_tensor')  # :38
-material_data_field_C_0.s[...] = conductivity_C_1[:, :, np.newaxis, np.newaxis, np.newaxis]               # :41
+mat_contrast = 1                                                                  # :35
+mat_contrast_2 = 1e2                                                              # :36
+conductivity_C_1 = np.array([[1., 0], [0, 1.0]])                                  # :37
+material_data_field_C_0 = discretization.get_material_data_size_field_mugrid(name='conductivity_tensor')  # :39
+material_data_field_C_0.s[...] = conductivity_C_1[:, :, np.newaxis, np.newaxis, np.newaxis]               # :42
 ```
 
 The material field has layout `[i, j, q, x, y]`: one $d\times d$ tensor $\mathbf{A}_q$ at every quadrature
-point $q$ of every pixel. Line `:41` broadcasts the identity tensor to all quadrature points.
+point $q$ of every pixel. Line `:42` broadcasts the identity tensor to all quadrature points.
 
 ### 3. Microstructure (phase field)
 
 ```python
 phase_field_geom = microstructure_library.get_geometry(nb_voxels=discretization.nb_of_pixels,
                                                        microstructure_name=geometry_ID,
-                                                       coordinates=discretization.fft.coords)  # :44
-matrix_mask = phase_field_geom > 0                                                             # :50
-inc_mask = phase_field_geom == 0                                                               # :51
-material_data_field_C_0.s[..., matrix_mask] = mat_contrast_2 * material_data_field_C_0.s[..., matrix_mask]  # :55
-material_data_field_C_0.s[..., inc_mask] = mat_contrast * material_data_field_C_0.s[..., inc_mask]          # :56
+                                                       coordinates=discretization.fft.coords)  # :47
+matrix_mask = phase_field_geom > 0                                                             # :59
+inc_mask = phase_field_geom == 0                                                               # :60
+material_data_field_C_0.s[..., matrix_mask] = mat_contrast_2 * material_data_field_C_0.s[..., matrix_mask]  # :64
+material_data_field_C_0.s[..., inc_mask] = mat_contrast * material_data_field_C_0.s[..., inc_mask]          # :65
 ```
 
 `'square_inclusion'` returns a pixel field. It is 1 in the matrix and 0 in the centred square
@@ -124,10 +124,10 @@ constant per pixel, so all quadrature points in a pixel get the same value.
 ### 4. System matrix $\mathsf{K}$ (matrix-free)
 
 ```python
-def K_fun(x, Ax):                                                                  # :58
+def K_fun(x, Ax):                                                                  # :67
     discretization.apply_system_matrix_mugrid(material_data_field=material_data_field_C_0,
-                                              input_field_inxyz=x, output_field_inxyz=Ax)  # :64
-    discretization.fft.communicate_ghosts(Ax)                                      # :67
+                                              input_field_inxyz=x, output_field_inxyz=Ax)  # :74
+    discretization.fft.communicate_ghosts(Ax)                                      # :76
 ```
 
 `apply_system_matrix_mugrid` computes $\mathsf{K}\mathbf{x} = \mathsf{B}^\top\mathsf{W}\mathsf{A}\mathsf{B}\mathbf{x}$
@@ -138,24 +138,20 @@ with stencils:
 3. multiply by the weights $w_q$;
 4. apply the transposed gradient (divergence).
 
-The matrix is never assembled. The ghost update (`:67`) keeps the halo layers consistent for the next stencil
+The matrix is never assembled. The ghost update (`:76`) keeps the halo layers consistent for the next stencil
 application when the grid is split across MPI ranks.
 
 ### 5. Preconditioner
 
 ```python
-preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=conductivity_C_1)  # :70
-def M_fun(x, Px):                                                                  # :72
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                               input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=Px)  # :78
+preconditioner = preconditioners.Green(discretization, conductivity_C_1)  # :80
 ```
 
-- `get_preconditioner_Green_mugrid` (`:70`) computes the response of $\mathsf{K}_{\mathrm{ref}}$ (with
+- `preconditioners.Green` (`:80`) computes the response of $\mathsf{K}_{\mathrm{ref}}$ (with
   $\mathbf{A}_{\mathrm{ref}}=\mathbf{I}$) to a unit impulse and Fourier-transforms it. It then inverts the
   small block for every wave vector $\mathbf{k}$. For one node per pixel, the $\mathbf{k}=0$ block (the constant mode) is
   not inverted. It stays numerically zero, so the preconditioner removes the mean.
-- `apply_preconditioner_mugrid` (`:78`) computes $\mathsf{M}^{-1}\mathbf{r} = \mathcal{F}^{-1}[\hat{\mathsf{K}}_{\mathrm{ref}}(\mathbf{k})^{-1}\hat{\mathbf{r}}(\mathbf{k})]$
+- `preconditioner.apply(r, z)`, given to the solver as `prec=preconditioner.apply`, computes $\mathsf{M}^{-1}\mathbf{r} = \mathcal{F}^{-1}[\hat{\mathsf{K}}_{\mathrm{ref}}(\mathbf{k})^{-1}\hat{\mathbf{r}}(\mathbf{k})]$
   with one forward FFT and one inverse FFT.
 - Scaling $\mathbf{A}_{\mathrm{ref}}$ by a constant does not change the PCG iterates. What matters is the
   spectral equivalence between $\mathsf{K}$ and $\mathsf{K}_{\mathrm{ref}}$, so the iteration count grows
@@ -167,22 +163,22 @@ def M_fun(x, Px):                                                               
 for i in range(dim):                                                               # :90
     macro_gradient = np.zeros([dim]); macro_gradient[i] = 1                        # :92-93
     discretization.get_macro_gradient_field_mugrid(macro_gradient_ij=macro_gradient,
-                                                   macro_gradient_field_ijqxyz=macro_gradient_field)  # :96
+                                                   macro_gradient_field_ijqxyz=macro_gradient_field)  # :97
     discretization.get_rhs_mugrid(material_data_field_ijklqxyz=material_data_field_C_0,
                                   macro_gradient_field_ijqxyz=macro_gradient_field,
-                                  rhs_inxyz=rhs_field)                             # :102
+                                  rhs_inxyz=rhs_field)                             # :104
 ```
 
-- `get_macro_gradient_field_mugrid` (`:96`) copies the constant vector $\mathbf{E}$ to every quadrature point. The field has
+- `get_macro_gradient_field_mugrid` (`:97`) copies the constant vector $\mathbf{E}$ to every quadrature point. The field has
   layout `[1, d, q, x, y]`.
-- `get_rhs_mugrid` (`:102`) computes $\mathbf{b} = -\mathsf{B}^\top\mathsf{W}\mathsf{A}\mathbf{E}$ and refreshes
+- `get_rhs_mugrid` (`:104`) computes $\mathbf{b} = -\mathsf{B}^\top\mathsf{W}\mathsf{A}\mathbf{E}$ and refreshes
   the ghost layers.
 
 ### 7. PCG solve
 
 ```python
 Solvers.conjugate_gradients(comm=discretization.communicator, fc=discretization.field_collection,
-                            hessp=K_fun, b=rhs_field, x=solution_field, prec=M_fun,
+                            hessp=K_fun, b=rhs_field, x=solution_field, prec=preconditioner.apply,
                             rtol=1e-6, maxiter=2000, callback=callback)            # :115
 ```
 
@@ -225,7 +221,7 @@ zero to 8 digits.
 
 - The `Discretization` uses `MPI.COMM_WORLD` by default. The FFT engine splits the pixel grid into
   subdomains, and every field (`.s` arrays) holds only the local subdomain plus ghost layers.
-- The stencils need neighbour values. Hence the `communicate_ghosts` calls in `K_fun` and `M_fun` and after
+- The stencils need neighbour values. Hence the `communicate_ghosts` calls in `K_fun` and after
   building $\mathbf{E}$ and the solution.
 - Global quantities use collective reductions: `mpi_reduction.sum` and the dot products inside the solver.
   The FFTs in the preconditioner are also collective.
@@ -247,11 +243,11 @@ mpirun -n 4 python examples/homogenization/conductivity/example_2D_homogenizatio
 
 | Parameter | Line | Meaning |
 |---|---|---|
-| `element_type` | `:18` | Element family: `'linear_triangles'`, `'bilinear_rectangle'`, `'biquadratic_rectangle'`, ... |
-| `geometry_ID` | `:19` | Any name accepted by `microstructure_library.get_geometry` |
-| `number_of_pixels` | `:22` | Grid resolution (discretization error vs. cost) |
-| `mat_contrast`, `mat_contrast_2` | `:34-35` | Inclusion and matrix conductivity multipliers (phase contrast) |
-| `conductivity_C_1` | `:36` | Base tensor; also used as the reference material of the preconditioner (`:70`) |
+| `element_type` | `:19` | Element family: `'linear_triangles'`, `'bilinear_rectangle'`, `'biquadratic_rectangle'`, ... |
+| `geometry_ID` | `:20` | Any name accepted by `microstructure_library.get_geometry` |
+| `number_of_pixels` | `:23` | Grid resolution (discretization error vs. cost) |
+| `mat_contrast`, `mat_contrast_2` | `:35-36` | Inclusion and matrix conductivity multipliers (phase contrast) |
+| `conductivity_C_1` | `:37` | Base tensor; also used as the reference material of the preconditioner (`:80`) |
 | `rtol`, `maxiter` | `:122-123` | PCG stopping criteria |
 
 ---
@@ -262,12 +258,11 @@ mpirun -n 4 python examples/homogenization/conductivity/example_2D_homogenizatio
 
 This script is the same as the main example except for:
 
-- `element_type = 'biquadratic_rectangle'` (`:18`). This is a 9-node Q9 element with 3×3 Gauss quadrature. Each
+- `element_type = 'biquadratic_rectangle'` (`:19`). This is a 9-node Q9 element with 3×3 Gauss quadrature. Each
   pixel owns **4 nodes**, so the unknown field has shape `[1, 4, x, y]` and the Green preconditioner
   inverts a $4\times4$ block per wave vector. The $\mathbf{k}=0$ block uses a pseudo-inverse.
-- The grid is `number_of_pixels = (64, 64)` (`:22`). This gives about the same number of DOFs as 128² linear
+- The grid is `number_of_pixels = (64, 64)` (`:23`). This gives about the same number of DOFs as 128² linear
   elements.
-- `M_fun` also refreshes the ghost layers of the output (`discretization.fft.communicate_ghosts(Px)`, `:82`).
 
 One run gave $A^{\mathrm{eff}}_{11}\approx 58.508$, closer to the analytical value 58.497 than the
 linear triangles on 128².
@@ -276,34 +271,34 @@ linear triangles on 128².
 
 The script solves the same problem twice and times both solves:
 
-1. **One load case at a time (`:95-161`).** It uses muFFTTO's own `solvers.conjugate_gradients`
-   (`:120`) with `tol=1e-5, rtol=True`. Here the criterion is relative: $\|\mathbf{r}\|^2 \le 10^{-10}\|\mathbf{r}_0\|^2$.
-   The callback signature is different: `callback(it, x, r, p, z, stop_crit_norm)` (`:112`). It receives
+1. **One load case at a time (`:86-152`).** It uses muFFTTO's own `solvers.conjugate_gradients`
+   (`:111`) with `tol=1e-5, rtol=True`. Here the criterion is relative: $\|\mathbf{r}\|^2 \le 10^{-10}\|\mathbf{r}_0\|^2$.
+   The callback signature is different: `callback(it, x, r, p, z, stop_crit_norm)` (`:103`). It receives
    the raw arrays and computes $\mathbf{r}\cdot\mathbf{r}$ with `communicator.sum`.
-2. **All load cases at once (`:174-213`).** It allocates $d$ right-hand sides and solutions (`:174-178`) and
-   builds every $\mathbf{b}_i$ (`:183-195`). Then `solvers.dr_pbcg_mugrid` (`:197`) solves
+2. **All load cases at once (`:165-204`).** It allocates $d$ right-hand sides and solutions (`:165-169`) and
+   builds every $\mathbf{b}_i$ (`:174-186`). Then `solvers.dr_pbcg_mugrid` (`:188`) solves
    $\mathsf{K}[\mathbf{x}_1\dots\mathbf{x}_d]=[\mathbf{b}_1\dots\mathbf{b}_d]$ with a
    preconditioned **block CG** (DR-PBCG, Meurant & Tichý), using `tol=1e-10, rtol=True`. All
    right-hand sides share one block Krylov space, which usually means fewer iterations than separate
-   solves. The returned `norms['residual_frobenius']` is printed (`:205-207`). It holds the squared
+   solves. The returned `norms['residual_frobenius']` is printed (`:196-198`). It holds the squared
    Frobenius norms $\|R_k\|_F^2$.
 
-The material assignment (`:55-59`) has an extra `else` branch. For geometries other than
+The material assignment (`:56-60`) has an extra `else` branch. For geometries other than
 `'square_inclusion'`, it uses $\mathbf{A}=\phi(\mathbf{x})\,\mathbf{I}$, the phase field scaled by its value.
 
 ### `example_3D_homogenization_conductivity.py`: 3D, trilinear hexahedra
 
 The 3D version of the main example:
 
-- `element_type = 'trilinear_hexahedron'` (`:15`), with 8 Gauss points per voxel and 1 node per voxel.
-- `domain_size = [1, 1, 1]`, `number_of_pixels = 3 * (128,)` (`:17-18`). This is about 2.1 M DOFs, so it is
+- `element_type = 'trilinear_hexahedron'` (`:16`), with 8 Gauss points per voxel and 1 node per voxel.
+- `domain_size = [1, 1, 1]`, `number_of_pixels = 3 * (128,)` (`:18-19`). This is about 2.1 M DOFs, so it is
   much heavier than the 2D runs.
-- The material tensor is $3\times3$ with an extra broadcast axis (`:34-39`). `'square_inclusion'` gives a
+- The material tensor is $3\times3$ with an extra broadcast axis (`:35-40`). `'square_inclusion'` gives a
   centred cube $[0.25,0.75)^3$ with volume fraction $1/8$.
-- $\mathbf{A}^{\mathrm{eff}}$ is computed right after each solve (`:130`).
-- The serial plot shows the mid-plane $z = L/2$ (`:139-141`).
+- $\mathbf{A}^{\mathrm{eff}}$ is computed right after each solve (`:121`).
+- The serial plot shows the mid-plane $z = L/2$ (`:130-132`).
 - No analytical comparison is printed.
-- `init_x_0` (`:86`) is allocated but never used.
+- `init_x_0` (`:77`) is allocated but never used.
 
 ### `example_3D_homogenization_conductivity_block_CG.py`: 3D, random microstructure, block CG
 

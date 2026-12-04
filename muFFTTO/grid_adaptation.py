@@ -72,7 +72,14 @@ Methods
 Array layout as in muFFTTO: nodal fields ``[xy, x, y]``, node ``(i, j)`` at
 ``X = (i, j) h``; pixel ``(i, j)`` has the corners ``(i, j), (i+1, j), (i, j+1),
 (i+1, j+1)`` (periodic). ``d_g`` is ``[2, nx, ny]``, ``phase`` ``[nx, ny]``.
-Only square grids on the unit cell are supported.
+Grids of ``nx x ny`` square pixels on the cell ``(nx, ny) / max(nx, ny)`` (the
+unit cell for a square grid), stretched to the cell of a discretization.
+
+Bodies with faces (:class:`muFFTTO.domain.Domain`): :func:`zecevic` and
+:func:`snap` take the geometry on the body, keep the void frame where it is and
+let the nodes of a face slide along it (``boundary='sliding'``: the face stays
+planar, as a sliding face needs) or keep them (``'fixed'``); internally the
+fixed components of the node displacement (``adapt_grid(fixed_components=...)``).
 """
 import numpy as np
 from scipy import ndimage
@@ -87,53 +94,67 @@ GAUSS = 0.5 - 0.5 / np.sqrt(3.0)          # 2-point Gauss abscissae in [0, 1]: G
 # ---------------------------------------------------------------------------
 # Geometry helpers
 # ---------------------------------------------------------------------------
-def _indicator(geometry, points, geometry_parameters):
-    """Phase (0 / 1) at points [2, ...] (periodic in [0, 1))."""
-    points = np.mod(points, 1.0)
+def _indicator(geometry, points, geometry_parameters, cell=(1.0, 1.0)):
+    """Phase (0 / 1) at points [2, ...] of the cell (periodic): the geometry is evaluated on the unit cell
+    ``[0, 1)^2``, stretched to the cell."""
+    size = np.reshape(np.asarray(cell, dtype=float), (2,) + (1,) * (np.ndim(points) - 1))
+    points = np.mod(points, size) / size
     if callable(geometry):
         return np.asarray(geometry(points), dtype=float)
     return geometry_library.get(geometry, points, **geometry_parameters)
 
 
-def _signed_distance_image(geometry, fine, geometry_parameters):
-    """Signed distance to the interface (> 0 in phase 1) on a fine x fine image of pixel centres."""
-    centres = (np.arange(fine) + 0.5) / fine
-    phase = _indicator(geometry, np.array(np.meshgrid(centres, centres, indexing='ij')), geometry_parameters) > 0.5
+def _signed_distance_image(geometry, fine, geometry_parameters, cell=(1.0, 1.0)):
+    """Signed distance to the interface (> 0 in phase 1) on an image of pixel centres, ``fine`` pixels per unit
+    length (fine x fine on the unit cell)."""
+    m = [int(round(length * fine)) for length in cell]
+    centres = [(np.arange(k) + 0.5) / fine for k in m]
+    phase = _indicator(geometry, np.array(np.meshgrid(*centres, indexing='ij')), geometry_parameters, cell) > 0.5
     tiled = np.tile(phase, (3, 3))
-    inside = ndimage.distance_transform_edt(tiled)[fine:2 * fine, fine:2 * fine]
-    outside = ndimage.distance_transform_edt(~tiled)[fine:2 * fine, fine:2 * fine]
+    inside = ndimage.distance_transform_edt(tiled)[m[0]:2 * m[0], m[1]:2 * m[1]]
+    outside = ndimage.distance_transform_edt(~tiled)[m[0]:2 * m[0], m[1]:2 * m[1]]
     return np.where(phase, inside - 0.5, -(outside - 0.5)) / fine
 
 
-def _periodic_interpolation(image, points):
-    """Bilinear interpolation of a periodic image of pixel-centre values at points [2, ...]."""
-    fine = image.shape[0]
-    u = np.mod(points, 1.0) * fine - 0.5
+def _periodic_interpolation(image, points, fine=None):
+    """Bilinear interpolation of a periodic image of pixel-centre values at points [2, ...]; ``fine`` pixels per unit
+    length (default: the image covers the unit cell)."""
+    fine = image.shape[0] if fine is None else fine
+    size = np.reshape(np.asarray(image.shape, dtype=float) / fine, (2,) + (1,) * (np.ndim(points) - 1))
+    u = np.mod(points, size) * fine - 0.5
     i0 = np.floor(u).astype(int)
     t = u - i0
     value = 0.0
     for di in (0, 1):
         for dj in (0, 1):
             weight = (t[0] if di else 1 - t[0]) * (t[1] if dj else 1 - t[1])
-            value = value + weight * image[(i0[0] + di) % fine, (i0[1] + dj) % fine]
+            value = value + weight * image[(i0[0] + di) % image.shape[0], (i0[1] + dj) % image.shape[1]]
     return value
 
 
 class _Interface:
     """Signed distance, normal and exact projection onto the interface of a geometry."""
 
-    def __init__(self, geometry, geometry_parameters, fine):
-        self.geometry, self.parameters = geometry, geometry_parameters
-        self.sdf = _signed_distance_image(geometry, fine, geometry_parameters)
+    def __init__(self, geometry, geometry_parameters, fine, cell=(1.0, 1.0)):
+        self.geometry, self.parameters, self.fine, self.cell = geometry, geometry_parameters, fine, cell
+        self.sdf = _signed_distance_image(geometry, fine, geometry_parameters, cell)
         self.normal = np.array(np.gradient(np.pad(self.sdf, 1, mode='wrap'), 1.0 / fine))[:, 1:-1, 1:-1]
 
     def phase(self, points):
-        return _indicator(self.geometry, points, self.parameters) > 0.5
+        return _indicator(self.geometry, points, self.parameters, self.cell) > 0.5
+
+    def distance(self, points):
+        """The signed distance at points [2, ...] (interpolated)."""
+        return _periodic_interpolation(self.sdf, points, self.fine)
+
+    def normal_at(self, points):
+        """The normal (gradient of the signed distance, not normalized) at points [2, ...]."""
+        return np.array([_periodic_interpolation(self.normal[k], points, self.fine) for k in range(2)])
 
     def project(self, points, h):
         """Nearest interface points of points [2, k]: along the normal, refined by bisection."""
-        s = _periodic_interpolation(self.sdf, points)
-        n = np.array([_periodic_interpolation(self.normal[k], points) for k in range(2)])
+        s = self.distance(points)
+        n = self.normal_at(points)
         n /= np.maximum(np.linalg.norm(n, axis=0), 1e-12)
         a, b = -s - 0.5 * h, -s + 0.5 * h                         # points + t n, t in [a, b]
         phase_a, phase_b = self.phase(points + a * n), self.phase(points + b * n)
@@ -145,13 +166,16 @@ class _Interface:
         return np.where(found, points + 0.5 * (a + b) * n, points - s * n)
 
 
-def _interface_corners(sdf, h, corner_angle):
-    """Sharp corners of the zero contour of the periodic image sdf, as points [k, 2] in [0, 1)."""
+def _interface_corners(sdf, h, corner_angle, fine=None):
+    """Sharp corners of the zero contour of the periodic image sdf (``fine`` pixels per unit length, default: the
+    image covers the unit cell), as points [k, 2] in the cell."""
     import contourpy
-    fine = sdf.shape[0]
-    pad = fine // 4
-    coordinate = (np.arange(-pad, fine + pad) + 0.5) / fine
-    lines = contourpy.contour_generator(coordinate, coordinate, np.pad(sdf, pad, mode='wrap').T).lines(0.0)
+    fine = sdf.shape[0] if fine is None else fine
+    cell = np.asarray(sdf.shape, dtype=float) / fine
+    pad = [k // 4 for k in sdf.shape]
+    coordinates = [(np.arange(-p, k + p) + 0.5) / fine for k, p in zip(sdf.shape, pad)]
+    padded = np.pad(sdf, ((pad[0], pad[0]), (pad[1], pad[1])), mode='wrap')
+    lines = contourpy.contour_generator(coordinates[0], coordinates[1], padded.T).lines(0.0)
     window, step = h / 3.0, 1.0 / fine
     corners = []
     for line in lines:
@@ -171,8 +195,8 @@ def _interface_corners(sdf, h, corner_angle):
             if turn[m] >= turn[max(0, m - k):m + k + 1].max():     # local maximum
                 corners.append(points[m + k])
     unique = []                                                     # the padding repeats corners
-    for c in np.mod(np.array(corners).reshape(-1, 2), 1.0):
-        if all(np.linalg.norm(np.mod(c - u + 0.5, 1.0) - 0.5) > h / 4 for u in unique):
+    for c in np.mod(np.array(corners).reshape(-1, 2), cell):
+        if all(np.linalg.norm(np.mod(c - u + 0.5 * cell, cell) - 0.5 * cell) > h / 4 for u in unique):
             unique.append(c)
     return np.array(unique).reshape(-1, 2)
 
@@ -182,8 +206,7 @@ def _interface_corners(sdf, h, corner_angle):
 # ---------------------------------------------------------------------------
 def _element_corners(d_g, h):
     """Corner positions p00, p10, p01, p11 [2, nx, ny] of all elements of the grid X + d_g."""
-    n = d_g.shape[1]
-    X = np.array(np.meshgrid(np.arange(n) * h, np.arange(n) * h, indexing='ij'))
+    X = np.array(np.meshgrid(np.arange(d_g.shape[1]) * h, np.arange(d_g.shape[2]) * h, indexing='ij'))
     shift = np.array([h, 0.0])[:, None, None], np.array([0.0, h])[:, None, None]
     p00 = X + d_g
     p10 = X + shift[0] + np.roll(d_g, -1, axis=1)
@@ -262,8 +285,9 @@ def _neighbour_offsets(d_g, h):
     return np.array(out)
 
 
-def _relax_interior(d_g, fixed, h, iterations, stiffness=None):
-    """Weighted Laplace (springs with rest length 0) of the free nodes, fixed nodes kept."""
+def _relax_interior(d_g, fixed, h, iterations, stiffness=None, constrain=None):
+    """Weighted Laplace (springs with rest length 0) of the free nodes, fixed nodes kept; ``constrain(d_g)`` after
+    every sweep (fixed components of nodes, e.g. on the faces of a body)."""
     weights = np.ones((4,) + fixed.shape) if stiffness is None else np.array(
         [np.roll(stiffness, sign, axis=axis - 1) for axis, sign in ((1, -1), (1, 1), (2, -1), (2, 1))])
     total = weights.sum(axis=0)
@@ -271,6 +295,8 @@ def _relax_interior(d_g, fixed, h, iterations, stiffness=None):
         offsets = _neighbour_offsets(d_g, h)
         update = np.sum(weights[:, None] * offsets, axis=0) / total
         d_g = np.where(fixed, d_g, d_g + update)
+        if constrain is not None:
+            d_g = constrain(d_g)
     return d_g
 
 
@@ -289,13 +315,13 @@ def _graph_distance(mask):
 # ---------------------------------------------------------------------------
 # Methods
 # ---------------------------------------------------------------------------
-def _assign_corners(corners, candidates, X, h, max_distance):
+def _assign_corners(corners, candidates, X, h, max_distance, cell=(1.0, 1.0)):
     """Nearest candidate node of every corner (each node once): (mask, target positions)."""
-    n = X.shape[1]
-    is_corner = np.zeros((n, n), dtype=bool)
+    is_corner = np.zeros(X.shape[1:], dtype=bool)
     target = np.array(X, copy=True)
+    size = np.reshape(np.asarray(cell, dtype=float), (2, 1, 1))
     for c in corners:
-        offset = np.mod(c[:, None, None] - X + 0.5, 1.0) - 0.5     # minimum image
+        offset = np.mod(c[:, None, None] - X + 0.5 * size, size) - 0.5 * size     # minimum image
         distance = np.where(candidates & ~is_corner, np.linalg.norm(offset, axis=0), np.inf)
         i, j = np.unravel_index(np.argmin(distance), distance.shape)
         if distance[i, j] < max_distance:
@@ -317,11 +343,18 @@ def _clean_pixel_phase(v):
     return v
 
 
-def _zecevic(n, interface, corners, relaxation=0.3, tolerance=1e-6, min_iterations=200, max_iterations=3000, stiffness_b=0.5,
-             stiffness_a=1.0, interior_sweeps=10, final_interior_iterations=500, min_jacobian=0.01,
-             min_corner_jacobian=None, corner_distance=1.5):
-    h = 1.0 / n
-    X = np.array(np.meshgrid(np.arange(n) * h, np.arange(n) * h, indexing='ij'))
+def _constraint(fixed_components):
+    """(constrain(d_g), frozen nodes): the components that must stay 0 (None: no constraint)."""
+    if fixed_components is None:
+        return None, None
+    return (lambda d_g: np.where(fixed_components, 0.0, d_g)), fixed_components.all(axis=0)
+
+
+def _zecevic(shape, h, interface, corners, relaxation=0.3, tolerance=1e-6, min_iterations=200, max_iterations=3000,
+             stiffness_b=0.5, stiffness_a=1.0, interior_sweeps=10, final_interior_iterations=500, min_jacobian=0.01,
+             min_corner_jacobian=None, corner_distance=1.5, fixed_components=None):
+    constrain, frozen = _constraint(fixed_components)
+    X = np.array(np.meshgrid(np.arange(shape[0]) * h, np.arange(shape[1]) * h, indexing='ij'))
     v = _clean_pixel_phase(interface.phase(X + 0.5 * h))           # pixel phase on the regular grid
     phase = v.astype(float)
     # boundary edges: x-edge node(i,j)-node(i+1,j) separates pixels (i,j-1),(i,j); y-edge: (i-1,j),(i,j)
@@ -330,17 +363,21 @@ def _zecevic(n, interface, corners, relaxation=0.3, tolerance=1e-6, min_iteratio
     links = np.array([edge_x, np.roll(edge_x, 1, axis=0), edge_y, np.roll(edge_y, 1, axis=1)])  # +x, -x, +y, -y
     degree = links.sum(axis=0)
     boundary = degree > 0
-    is_corner, corner_target = _assign_corners(corners, boundary & (degree == 2), X, h, corner_distance * h)
+    candidates = boundary & (degree == 2) if frozen is None else boundary & (degree == 2) & ~frozen
+    is_corner, corner_target = _assign_corners(corners, candidates, X, h, corner_distance * h, interface.cell)
     junction = (degree > 2) & ~is_corner                            # pixels touching at a corner
+    if frozen is not None:
+        junction &= ~frozen
     junction_target = np.array(X, copy=True)
     if junction.any():
         junction_target[:, junction] = interface.project(X[:, junction], h)
     target_fixed = np.where(is_corner, corner_target, junction_target)
     fixed_nodes = is_corner | junction
-    chain = boundary & ~fixed_nodes
+    chain = boundary & ~fixed_nodes if frozen is None else boundary & ~fixed_nodes & ~frozen
+    kept = boundary if frozen is None else boundary | frozen        # not moved by the interior relaxation
     distance = _graph_distance(boundary)
     stiffness = 1.0 / (distance + stiffness_a) ** stiffness_b
-    d_g = np.zeros((2, n, n))
+    d_g = np.zeros((2,) + tuple(shape))
     # 2. boundary nodes move step by step (springs along the chains + projection), the corners and
     # junctions towards their targets, the interior relaxes in between; a move that makes an element
     # invalid is undone (safeguard)
@@ -349,8 +386,8 @@ def _zecevic(n, interface, corners, relaxation=0.3, tolerance=1e-6, min_iteratio
         offsets = _neighbour_offsets(d_g, h)
         chain_mean = np.sum(links[:, None] * offsets, axis=0) / np.maximum(degree, 1)
         moved = X + d_g + relaxation * chain_mean
-        s = _periodic_interpolation(interface.sdf, moved)
-        normal = np.array([_periodic_interpolation(interface.normal[k], moved) for k in range(2)])
+        s = interface.distance(moved)
+        normal = interface.normal_at(moved)
         normal /= np.maximum(np.linalg.norm(normal, axis=0), 1e-12)
         # projection with a step limited to relaxation * h, so that the nodes come in gradually
         step = np.clip(-s, -relaxation * h, relaxation * h) * normal
@@ -358,7 +395,9 @@ def _zecevic(n, interface, corners, relaxation=0.3, tolerance=1e-6, min_iteratio
         towards = target_fixed - X - d_g
         d_g = np.where(fixed_nodes, d_g + np.clip(np.linalg.norm(towards, axis=0), None, relaxation * h)
                        * towards / np.maximum(np.linalg.norm(towards, axis=0), 1e-30), d_g)
-        d_g = _relax_interior(d_g, boundary, h, interior_sweeps, stiffness)
+        if constrain is not None:
+            d_g = constrain(d_g)
+        d_g = _relax_interior(d_g, kept, h, interior_sweeps, stiffness, constrain)
         d_g, _ = _keep_valid(d_g, old, h, min_jacobian, min_corner_jacobian)
         change = np.max(np.linalg.norm((d_g - old)[:, boundary], axis=0)) / h
         if change < tolerance and iteration >= min_iterations:
@@ -366,7 +405,9 @@ def _zecevic(n, interface, corners, relaxation=0.3, tolerance=1e-6, min_iteratio
     # 3. exact projection of the chain nodes (small correction) and final interior relaxation
     exact = np.array(d_g, copy=True)
     exact[:, chain] = interface.project(X[:, chain] + d_g[:, chain], h) - X[:, chain]
-    exact = _relax_interior(exact, boundary, h, final_interior_iterations, stiffness)
+    if constrain is not None:
+        exact = constrain(exact)
+    exact = _relax_interior(exact, kept, h, final_interior_iterations, stiffness, constrain)
     d_g, _ = _keep_valid(exact, d_g, h, min_jacobian, min_corner_jacobian)
     x = X + d_g
     on = np.zeros_like(boundary)
@@ -376,13 +417,16 @@ def _zecevic(n, interface, corners, relaxation=0.3, tolerance=1e-6, min_iteratio
                         'boundary_iterations': iteration + 1}
 
 
-def _snap(n, interface, corners, smoothing_iterations=300, min_jacobian=0.05, corner_distance=0.75):
-    h = 1.0 / n
-    X = np.array(np.meshgrid(np.arange(n) * h, np.arange(n) * h, indexing='ij'))
-    is_corner, target = _assign_corners(corners, np.ones((n, n), dtype=bool), X, h, corner_distance * h)
+def _snap(shape, h, interface, corners, smoothing_iterations=300, min_jacobian=0.05, corner_distance=0.75,
+          fixed_components=None):
+    constrain, frozen = _constraint(fixed_components)
+    shape = tuple(shape)
+    X = np.array(np.meshgrid(np.arange(shape[0]) * h, np.arange(shape[1]) * h, indexing='ij'))
+    candidates = np.ones(shape, dtype=bool) if frozen is None else ~frozen
+    is_corner, target = _assign_corners(corners, candidates, X, h, corner_distance * h, interface.cell)
     # every grid edge crossed by the interface moves its end node closer to the crossing onto it
     phase_node = interface.phase(X)
-    best = np.full((n, n), np.inf)
+    best = np.full(shape, np.inf)
     for axis in (0, 1):
         unit = np.zeros(2)
         unit[axis] = h
@@ -394,15 +438,19 @@ def _snap(n, interface, corners, smoothing_iterations=300, min_jacobian=0.05, co
             same = interface.phase(start + mid * unit[:, None]) == phase_node[crossed]
             a, b = np.where(same, mid, a), np.where(same, b, mid)
         for i, j, t in zip(*np.nonzero(crossed), 0.5 * (a + b)):
-            node = (i, j) if t <= 0.5 else (((i + 1) % n, j) if axis == 0 else (i, (j + 1) % n))
+            node = (i, j) if t <= 0.5 else (((i + 1) % shape[0], j) if axis == 0 else (i, (j + 1) % shape[1]))
             distance = min(t, 1 - t) * h
-            if not is_corner[node] and distance < best[node]:
+            if not is_corner[node] and distance < best[node] and (frozen is None or not frozen[node]):
                 best[node] = distance
                 target[:, node[0], node[1]] = X[:, node[0], node[1]] + (t if node == (i, j) else t - 1) * unit
     snapped = is_corner | np.isfinite(best)
+    if constrain is not None:
+        target = X + constrain(target - X)                          # on a face: only along it
+    kept = snapped if frozen is None else snapped | frozen
     released = 0
     while True:
-        d_g = _relax_interior(np.where(snapped, target - X, 0.0), snapped, h, smoothing_iterations)
+        d_g = _relax_interior(np.where(snapped, target - X, 0.0), kept, h, smoothing_iterations,
+                              constrain=constrain)
         bad = _invalid_elements(d_g, h, min_jacobian)
         if not bad.any():
             break
@@ -412,6 +460,7 @@ def _snap(n, interface, corners, smoothing_iterations=300, min_jacobian=0.05, co
         move = np.where(nodes, np.linalg.norm(target - X, axis=0), -1.0)
         worst = np.unravel_index(np.argmax(move), move.shape)
         snapped[worst] = False
+        kept = snapped if frozen is None else snapped | frozen
         released += 1
     _, fraction = _phase_fractions(d_g, h, interface)
     return d_g, (fraction > 0.5).astype(float), {'nb_corner_nodes': int(is_corner.sum()),
@@ -422,7 +471,7 @@ METHODS = {'zecevic': _zecevic, 'snap': _snap}
 
 
 def project_nodes_to_interface(d_g, geometry, radius=0.5, geometry_parameters=None, min_jacobian=0.01,
-                               relax_iterations=200, max_rounds=20, interface=None, verbose=True):
+                               relax_iterations=200, max_rounds=20, interface=None, verbose=True, cell=None):
     """Move every node closer than radius h to the interface onto it (nearest point).
 
     A post-processing step for any grid (e.g. the 'zecevic' grid), in rounds:
@@ -435,24 +484,24 @@ def project_nodes_to_interface(d_g, geometry, radius=0.5, geometry_parameters=No
        the projected node of it with the largest move is released, and 2-3 are repeated;
     4. next round, until no free node is closer than radius h.
 
-    The element phases are not changed. Returns (d_g, info).
+    The element phases are not changed. ``cell``: as for :func:`adapt_grid`. Returns (d_g, info).
     """
     geometry_parameters = geometry_parameters or {}
-    n = d_g.shape[1]
-    h = 1.0 / n
-    interface = interface or _Interface(geometry, geometry_parameters, max(512, 8 * n))
-    X = np.array(np.meshgrid(np.arange(n) * h, np.arange(n) * h, indexing='ij'))
+    shape = d_g.shape[1:]
+    cell, h, fine = _unit_cell(shape, cell)
+    interface = interface or _Interface(geometry, geometry_parameters, fine, cell)
+    X = np.array(np.meshgrid(np.arange(shape[0]) * h, np.arange(shape[1]) * h, indexing='ij'))
     # exactly on the interface: the exact projection does not move the node (the signed distance
     # image is only accurate to ~1 / fine, too coarse for this test)
     x = (X + d_g).reshape(2, -1)
-    on_interface = (np.linalg.norm(interface.project(x, h) - x, axis=0) < 1e-6 * h).reshape(n, n)
+    on_interface = (np.linalg.norm(interface.project(x, h) - x, axis=0) < 1e-6 * h).reshape(shape)
     # nodes already exactly on the interface (from the method) and released nodes are not touched again
     fixed = on_interface.copy()
     released = np.zeros_like(fixed)
     nb_projected, nb_released = 0, 0
     for round_ in range(max_rounds):
         x = X + d_g
-        close = (np.abs(_periodic_interpolation(interface.sdf, x)) < radius * h) & ~fixed & ~released
+        close = (np.abs(interface.distance(x)) < radius * h) & ~fixed & ~released
         if not close.any():
             break
         new = np.array(d_g, copy=True)
@@ -467,7 +516,7 @@ def project_nodes_to_interface(d_g, geometry, radius=0.5, geometry_parameters=No
                 break
             # release, per invalid element, its projected node with the largest move
             for i, k in zip(*np.nonzero(bad)):
-                corners = [((i + a) % n, (k + b) % n) for a in (0, 1) for b in (0, 1)]
+                corners = [((i + a) % shape[0], (k + b) % shape[1]) for a in (0, 1) for b in (0, 1)]
                 corners = [c for c in corners if projected[c]]
                 if corners:
                     worst = max(corners, key=lambda c: move[c])
@@ -478,7 +527,7 @@ def project_nodes_to_interface(d_g, geometry, radius=0.5, geometry_parameters=No
         fixed |= projected
         nb_projected += int(projected.sum())
     nb_released = int(released.sum())
-    still_close = (np.abs(_periodic_interpolation(interface.sdf, X + d_g)) < radius * h) & ~fixed
+    still_close = (np.abs(interface.distance(X + d_g)) < radius * h) & ~fixed
     info = {'nb_projected': nb_projected, 'nb_released': nb_released, 'rounds': round_ + 1,
             'nb_close_not_on_interface': int(still_close.sum())}
     if verbose:
@@ -486,14 +535,26 @@ def project_nodes_to_interface(d_g, geometry, radius=0.5, geometry_parameters=No
     return d_g, info
 
 
+def _unit_cell(shape, cell=None, fine=None):
+    """(cell, h, fine) of a grid of ``shape`` pixels: the cell ``shape / max(shape)`` (square pixels, the longest
+    side 1; the unit cell for a square grid) unless given, its pixel size and the pixels per unit length of the
+    signed-distance image (default ``max(512, 8 max(shape))``)."""
+    shape = np.asarray(shape)
+    cell = tuple(shape / shape.max()) if cell is None else tuple(float(c) for c in cell)
+    h = cell[0] / shape[0]
+    if not np.isclose(cell[1] / shape[1], h, rtol=1e-12):
+        raise ValueError(f'grid_adaptation: the pixels of the cell {cell} with {tuple(shape)} pixels are not square')
+    return cell, h, (fine or max(512, 8 * int(shape.max()))) / max(cell)
+
+
 def adapt_grid(nb_pixels, geometry, method='zecevic', geometry_parameters=None, fine=None, corner_angle=35.0,
-               verbose=True, **options):
+               verbose=True, cell=None, fixed_components=None, **options):
     """Conformal grid for a two-phase geometry.
 
     Parameters
     ----------
     nb_pixels : int or (int, int)
-        Grid size (square only).
+        Grid size, ``nx x ny`` pixels (square pixels).
     geometry : str or callable
         Name from :func:`muFFTTO.geometry.available` or ``phase(points [2, ...]) -> 0 / 1``.
     method : str
@@ -501,36 +562,42 @@ def adapt_grid(nb_pixels, geometry, method='zecevic', geometry_parameters=None, 
     geometry_parameters : dict, optional
         Passed to the geometry.
     fine : int, optional
-        Resolution of the image for the signed distance and the corner detection
+        Resolution of the image for the signed distance and the corner detection, along the longest side
         (default ``max(512, 8 n)``).
     corner_angle : float
         Minimal turning angle (degrees) of the interface contour over ~h/3 for a corner.
+    cell : (float, float), optional
+        The cell, with square pixels; default ``nb_pixels / max(nb_pixels)`` (the unit cell for a square grid).
+        The geometry is evaluated on the unit cell stretched to it; ``d_g`` is in its units.
+    fixed_components : ndarray of bool [2, nx, ny], optional
+        Components of the node displacement that stay 0: both for a node that must not move, the normal one for a
+        node that may slide along a plane (e.g. on a face of a body).
     **options
         Method options (see ``_zecevic`` / ``_snap``).
 
     Returns
     -------
-    d_g : ndarray [2, n, n]
+    d_g : ndarray [2, nx, ny]
         Node displacement of the grid.
-    phase : ndarray [n, n]
+    phase : ndarray [nx, ny]
         Phase (0 / 1) of every element.
     info : dict
         Method statistics and :func:`grid_quality`.
     """
-    n = int(np.atleast_1d(nb_pixels)[0])
-    if np.any(np.atleast_1d(nb_pixels) != n):
-        raise ValueError('only square grids are supported')
+    shape = tuple(int(k) for k in np.broadcast_to(np.atleast_1d(nb_pixels), (2,)))
+    cell, h, fine = _unit_cell(shape, cell, fine)
     geometry_parameters = geometry_parameters or {}
-    interface = _Interface(geometry, geometry_parameters, fine or max(512, 8 * n))
-    corners = _interface_corners(interface.sdf, 1.0 / n, corner_angle)
-    d_g, phase, info = METHODS[method](n, interface, corners, **options)
-    min_gauss = _jacobians(d_g, 1.0 / n)[0].min()
+    interface = _Interface(geometry, geometry_parameters, fine, cell)
+    corners = _interface_corners(interface.sdf, h, corner_angle, fine)
+    d_g, phase, info = METHODS[method](shape, h, interface, corners, fixed_components=fixed_components, **options)
+    min_gauss = _jacobians(d_g, h)[0].min()
     if not min_gauss > 0.0:
-        raise RuntimeError(f'{method} grid {n}^2 is not valid: min J / h^2 at the Gauss points {min_gauss:.3g}')
-    info.update(grid_quality(d_g, phase, geometry, geometry_parameters, interface=interface))
+        raise RuntimeError(f'{method} grid {shape[0]} x {shape[1]} is not valid: min J / h^2 at the Gauss points '
+                           f'{min_gauss:.3g}')
+    info.update(grid_quality(d_g, phase, geometry, geometry_parameters, interface=interface, cell=cell))
     info.update(method=method, nb_corners_found=len(corners), corners=corners)
     if verbose:
-        print(f'{method} grid {n}^2: ' + ', '.join(f'{key} {value:.4g}' if isinstance(value, float) else
+        print(f'{method} grid {shape[0]} x {shape[1]}: ' + ', '.join(f'{key} {value:.4g}' if isinstance(value, float) else
                                                    f'{key} {value}' for key, value in info.items()
                                                    if key not in ('corners', 'method')))
     return d_g, phase, info
@@ -539,38 +606,79 @@ def adapt_grid(nb_pixels, geometry, method='zecevic', geometry_parameters=None, 
 # ---------------------------------------------------------------------------
 # The methods for a discretization: vertex coordinates for grid.set_grid_deformation
 # ---------------------------------------------------------------------------
-def zecevic(discretization, geometry, geometry_parameters=None, **options):
+def zecevic(discretization, geometry, geometry_parameters=None, boundary='sliding', **options):
     """Interface-fitted grid of Zecevic et al. (see the module docstring) for ``discretization``.
 
     Returns the vertex coordinates ``x [2, Nx, Ny]`` and the phase ``[Nx, Ny]`` (0 / 1) of every pixel, the
     input of ``discretization.grid.set_grid_deformation(x, phase=phase)``. ``geometry`` (on the unit cell, stretched
     to the cell of the discretization), ``geometry_parameters`` and ``options`` as in :func:`adapt_grid`, e.g.
     ``min_jacobian``, ``verbose``. Computed on MPI rank 0 and broadcast, so every rank gets the same grid.
+
+    A body with faces (:class:`muFFTTO.domain.Domain`): the geometry is given on the body (its unit cell, stretched
+    to the body), the void frame does not move, and the nodes of a face slide along it (``boundary='sliding'``, the
+    face stays planar) or stay where they are (``'fixed'``).
     """
-    return _vertex_coordinates(discretization, geometry, 'zecevic', geometry_parameters, options)
+    return _vertex_coordinates(discretization, geometry, 'zecevic', geometry_parameters, options, boundary)
 
 
-def snap(discretization, geometry, geometry_parameters=None, **options):
+def snap(discretization, geometry, geometry_parameters=None, boundary='sliding', **options):
     """Nodes snapped onto the interface (see the module docstring) for ``discretization``; returns ``x, phase``
-    as :func:`zecevic`."""
-    return _vertex_coordinates(discretization, geometry, 'snap', geometry_parameters, options)
+    and treats a body with faces as :func:`zecevic`."""
+    return _vertex_coordinates(discretization, geometry, 'snap', geometry_parameters, options, boundary)
 
 
-def _vertex_coordinates(discretization, geometry, method, geometry_parameters, options):
+def _body_geometry_and_constraints(discretization, geometry, geometry_parameters, boundary):
+    """For a body with faces: the geometry on the unit cell of the whole grid from the geometry on the body (outside
+    the body the phase of its nearest point, so that the faces are not interfaces), and the fixed components of the
+    vertices (frame: both; faces: the normal one, or both for ``boundary='fixed'``). A periodic cell: unchanged."""
+    disc = discretization
+    non_periodic = [axis for axis in range(2) if axis not in disc.domain.periodic_axes]
+    if not non_periodic:
+        return geometry, geometry_parameters, None
+    if boundary not in ('sliding', 'fixed'):
+        raise ValueError(f"boundary must be 'sliding' or 'fixed', got {boundary!r}")
+    nb = np.reshape(np.asarray(disc.nb_of_pixels_global, dtype=float), (2, 1))
+    offset = np.reshape(np.asarray(disc.body_pixel_offset, dtype=float), (2, 1))
+    size = np.reshape(np.asarray(disc.nb_body_pixels, dtype=float), (2, 1))
+    parameters = geometry_parameters or {}
+
+    def on_body(points):                               # points [2, ...] in the unit cell of the whole grid
+        flat = points.reshape(2, -1)
+        body = np.clip((flat * nb - offset) / size, 0.0, np.nextafter(1.0, 0.0))
+        return _indicator(geometry, body, parameters).reshape(points.shape[1:])
+
+    index = np.indices(tuple(disc.nb_of_pixels_global))            # the vertices, in pixel units
+    fixed = np.zeros((2,) + index.shape[1:], dtype=bool)
+    for axis in non_periodic:
+        lower = disc.body_pixel_offset[axis]
+        upper = lower + disc.nb_body_pixels[axis]
+        fixed[:, (index[axis] < lower) | (index[axis] > upper)] = True                  # the void frame
+        on_face = (index[axis] == lower) | (index[axis] == upper)
+        if boundary == 'fixed':
+            fixed[:, on_face] = True
+        else:
+            fixed[axis, on_face] = True                                                  # slides along the face
+    return on_body, None, fixed
+
+
+def _vertex_coordinates(discretization, geometry, method, geometry_parameters, options, boundary='sliding'):
     if discretization.domain_dimension != 2:
         raise NotImplementedError(f'grid_adaptation.{method}: 2D only')
     result = None
     if discretization.communicator.rank == 0:          # the adaptation is serial: run it once and broadcast it
-        nb_pixels = discretization.nb_of_pixels_global
-        d_g, phase, _ = adapt_grid(nb_pixels, geometry, method=method, geometry_parameters=geometry_parameters,
-                                   **options)
-        X = np.indices(nb_pixels) / np.reshape(nb_pixels, (2, 1, 1))           # vertices of the unit cell
-        L = np.reshape(np.asarray(discretization.domain_size, dtype=float), (2, 1, 1))
-        result = ((X + d_g) * L, phase)                 # the unit cell stretched to the cell
+        nb_pixels = tuple(discretization.nb_of_pixels_global)
+        geometry_on_cell, parameters, fixed = _body_geometry_and_constraints(discretization, geometry,
+                                                                             geometry_parameters, boundary)
+        d_g, phase, _ = adapt_grid(nb_pixels, geometry_on_cell, method=method, geometry_parameters=parameters,
+                                   fixed_components=fixed, **options)
+        cell = np.reshape(np.asarray(nb_pixels) / max(nb_pixels), (2, 1, 1))   # the cell of adapt_grid
+        X = np.indices(nb_pixels) / np.reshape(nb_pixels, (2, 1, 1)) * cell
+        L = np.reshape(np.asarray(discretization.domain_size, dtype=float), (2, 1, 1)) / cell
+        result = ((X + d_g) * L, phase)                 # stretched to the cell of the discretization
     return discretization.communicator.bcast(result, root=0)
 
 
-def grid_quality(d_g, phase, geometry, geometry_parameters=None, interface=None, samples=8):
+def grid_quality(d_g, phase, geometry, geometry_parameters=None, interface=None, samples=8, cell=None):
     """Geometric quality of a grid with element phases.
 
     Returns a dict: ``solid_fraction`` (area of phase 1), ``exact_fraction``,
@@ -579,9 +687,8 @@ def grid_quality(d_g, phase, geometry, geometry_parameters=None, interface=None,
     ``min_gauss_J`` / ``min_corner_J`` (J / h^2), ``max_move`` (max |d_g| / h).
     """
     geometry_parameters = geometry_parameters or {}
-    n = d_g.shape[1]
-    h = 1.0 / n
-    interface = interface or _Interface(geometry, geometry_parameters, max(512, 8 * n))
+    cell, h, fine = _unit_cell(d_g.shape[1:], cell)
+    interface = interface or _Interface(geometry, geometry_parameters, fine, cell)
     area, fraction = _phase_fractions(d_g, h, interface, samples)
     wrong = np.where(phase > 0.5, 1.0 - fraction, fraction)
     gauss, corner = _jacobians(d_g, h)
@@ -591,14 +698,16 @@ def grid_quality(d_g, phase, geometry, geometry_parameters=None, interface=None,
             'max_move': float(np.abs(d_g).max() / h)}
 
 
-def plot_grid(ax, d_g, phase, color_solid=(0.35, 0.35, 0.35), color_medium=(0.75, 0.87, 1.0), linewidth=0.2):
-    """Draw the elements of the grid X + d_g coloured by phase (periodic corners added)."""
+def plot_grid(ax, d_g, phase, color_solid=(0.35, 0.35, 0.35), color_medium=(0.75, 0.87, 1.0), linewidth=0.2,
+              cell=None):
+    """Draw the elements of the grid X + d_g coloured by phase (periodic corners added); ``cell`` as for
+    :func:`adapt_grid`."""
     from matplotlib.colors import ListedColormap
-    n = d_g.shape[1]
-    h = 1.0 / n
-    i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1), indexing='ij')
-    x = i * h + d_g[0][i % n, j % n]
-    y = j * h + d_g[1][i % n, j % n]
+    nx, ny = d_g.shape[1:]
+    cell, h, _ = _unit_cell((nx, ny), cell)
+    i, j = np.meshgrid(np.arange(nx + 1), np.arange(ny + 1), indexing='ij')
+    x = i * h + d_g[0][i % nx, j % ny]
+    y = j * h + d_g[1][i % nx, j % ny]
     ax.pcolormesh(x, y, phase, cmap=ListedColormap([color_medium, color_solid]), vmin=0, vmax=1,
                   edgecolors='k', linewidth=linewidth, shading='flat')
     ax.set_aspect('equal')

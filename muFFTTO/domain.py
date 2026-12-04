@@ -9,6 +9,10 @@ This module is the core of muFFTTO. It defines
   periodic cell and the type of physics ('conductivity' = scalar unknown,
   'elasticity' = vector unknown), which fixes the tensor shapes of the
   unknown, its gradient and the material tangent.
+* :class:`Domain` -- a body whose faces are periodic, free or clamped. The
+  discretization surrounds it with a void frame on the faces that are not
+  periodic and computes on that periodic cell (:mod:`muFFTTO.constraints`
+  for the clamps and the forces on the faces).
 * :class:`Discretization` -- a regular (pixel/voxel) grid on the cell,
   distributed over MPI ranks by a ``muGrid.FFTEngine``. It owns the
   element-level operators (shape-function gradients ``B``, interpolation
@@ -68,7 +72,7 @@ import muGrid
 from muGrid import GenericLinearOperator  # ConvolutionOperator
 from muGrid import Field
 
-from muFFTTO import discretization_library, grids, tensor_operations
+from muFFTTO import constraints, discretization_library, grids, tensor_operations
 
 
 # ScaledMaterial lives in material_data (no import cycle with material_models); also muFFTTO.domain.ScaledMaterial
@@ -185,6 +189,100 @@ class PeriodicUnitCell:
         self.temperature_shape = np.array([1], dtype=int)
         self.scalar_shape = np.array([1], dtype=int)
 
+        # a periodic cell: every face is periodic, no void frame (see Domain)
+        self.boundaries = {face: 'periodic' for face in Domain.faces(self.domain_dimension)}
+        self.periodic_axes = list(range(self.domain_dimension))
+        self.void_thickness = 0.0
+
+
+class Domain(PeriodicUnitCell):
+    """A body ``[0, L_x] x [0, L_y] (x [0, L_z])`` whose faces are periodic, free or clamped.
+
+    The discretization (:class:`Discretization`) computes on a periodic cell: the body surrounded by a void frame
+    (zero stiffness) of the physical thickness ``void_thickness`` on every face that is not periodic. The void
+    separates the body from its periodic images, so those faces are free unless they are clamped (constraints on
+    their nodes, :meth:`Discretization.boundary_constraints`). Forces on the faces:
+    :meth:`Discretization.boundary_forces`. A :class:`PeriodicUnitCell` is a domain with all faces periodic.
+
+    Parameters
+    ----------
+    domain_size : array-like of float, shape (d,)
+        The size of the body.
+    problem_type : str
+        ``'conductivity'`` or ``'elasticity'``.
+    boundaries : dict, optional
+        ``face: kind`` with the faces ``'left'`` / ``'right'`` (x), ``'bottom'`` / ``'top'`` (y) and ``'back'`` /
+        ``'front'`` (z) and the kinds
+
+        * ``'periodic'`` -- the body continues periodically (both faces of the axis periodic),
+        * ``'free'`` -- no constraint (a traction from ``boundary_forces``, else traction free),
+        * ``'clamped'`` -- the value is prescribed on the face (zero unless set): all displacement components, or
+          the temperature,
+        * ``'sliding'`` -- elasticity: the normal displacement is prescribed, the face slides freely in its plane
+          (a symmetry plane).
+
+        A face that is not given is periodic, unless the opposite face is given as non-periodic: then it is free.
+    void_thickness : float, optional
+        Thickness of the void frame on every face that is not periodic (physical units; at least one pixel). Needed
+        if a face is not periodic. The frame decouples the body from its periodic images; a frame of a fixed
+        physical thickness keeps the convergence of CG independent of the pixel size.
+    name : str, optional
+
+    Attributes
+    ----------
+    boundaries : dict
+        The kind of every face.
+    periodic_axes : list of int
+        The axes whose two faces are periodic (no frame).
+    """
+
+    _FACES = {'left': (0, 0), 'right': (0, 1), 'bottom': (1, 0), 'top': (1, 1), 'back': (2, 0), 'front': (2, 1)}
+    KINDS = ('periodic', 'free', 'clamped', 'sliding')
+
+    def __init__(self, domain_size, problem_type='conductivity', boundaries=None, void_thickness=None,
+                 name='my_domain'):
+        super().__init__(name=name, domain_size=domain_size, problem_type=problem_type)
+        faces = self.faces(self.domain_dimension)
+        boundaries = dict(boundaries or {})
+        for face, kind in boundaries.items():
+            if face not in faces:
+                raise ValueError(f'Unknown face {face!r} of a {self.domain_dimension}D domain; choose from {faces}')
+            if kind not in self.KINDS:
+                raise ValueError(f'Unknown boundary {kind!r} of face {face!r}; choose from {self.KINDS}')
+            if kind == 'sliding' and problem_type != 'elasticity':
+                raise ValueError("'sliding' faces need problem_type='elasticity'")
+        for face in faces:                      # a face that is not given: periodic, or free opposite a given one
+            if face not in boundaries:
+                opposite = boundaries.get(self.opposite_face(face), 'periodic')
+                boundaries[face] = 'periodic' if opposite == 'periodic' else 'free'
+        for face in faces:
+            if (boundaries[face] == 'periodic') != (boundaries[self.opposite_face(face)] == 'periodic'):
+                raise ValueError(f'Face {face!r} is {boundaries[face]!r}, the opposite face '
+                                 f'{self.opposite_face(face)!r} {boundaries[self.opposite_face(face)]!r}: '
+                                 'both faces of an axis are periodic, or none')
+        self.boundaries = boundaries
+        self.periodic_axes = [axis for axis in range(self.domain_dimension)
+                              if boundaries[faces[2 * axis]] == 'periodic']
+        if len(self.periodic_axes) < self.domain_dimension:
+            if void_thickness is None or not void_thickness > 0:
+                raise ValueError('A domain with faces that are not periodic needs void_thickness > 0')
+            self.void_thickness = float(void_thickness)
+
+    @classmethod
+    def faces(cls, dim):
+        """The faces of a ``dim``-dimensional domain, two per axis: ``['left', 'right', 'bottom', 'top'(, ...)]``"""
+        return [face for face, (axis, _) in cls._FACES.items() if axis < dim]
+
+    @classmethod
+    def face_axis(cls, face):
+        """``(axis, side)`` of a face, side 0 at the lower and 1 at the upper end of the axis"""
+        return cls._FACES[face]
+
+    @classmethod
+    def opposite_face(cls, face):
+        axis, side = cls._FACES[face]
+        return next(other for other, (a, s) in cls._FACES.items() if a == axis and s != side)
+
 
 class Discretization:
     """Container for unit cell discretization information and FEM operators.
@@ -215,6 +313,14 @@ class Discretization:
     :func:`muFFTTO.discretization_library.get_shape_function_gradient_matrix`)
     ----------------------------------------------------------------------
     cell : PeriodicUnitCell
+        The periodic cell of the computation (for a :class:`Domain` with faces that are not periodic: the body and
+        its void frame).
+    domain : PeriodicUnitCell or Domain
+        The cell or body given to the constructor.
+    nb_body_pixels, body_pixel_offset : tuple of int
+        The pixels of the body and the global index of its first pixel (the whole grid and 0 for a periodic cell).
+    body_origin : ndarray of float, shape (d,)
+        The position of the body's lower corner in the periodic cell.
     fft : muGrid.FFTEngine
         Parallel FFT engine; owns the real/Fourier field collections and the
         MPI domain decomposition (with one ghost layer on each side).
@@ -253,10 +359,14 @@ class Discretization:
 
         Parameters
         ----------
-        cell : PeriodicUnitCell
-            Unit cell definition
+        cell : PeriodicUnitCell or Domain
+            Unit cell definition, or a body with faces that are not periodic (:class:`Domain`): then the
+            discretization computes on the body surrounded by its void frame (``self.cell`` is that periodic cell,
+            ``self.domain`` the body).
         nb_of_pixels_global : tuple of int
-            Number of pixels (elements) in each dimension of the global grid.
+            Number of pixels (elements) in each dimension of the global grid. For a :class:`Domain` with faces that
+            are not periodic: the pixels of the body; the void frame adds ``ceil(void_thickness / h)`` pixels on each
+            such face (``self.nb_of_pixels_global`` is then the whole grid, ``self.nb_body_pixels`` the body).
         discretization_type : str, optional
             'finite_element' (default) or 'Fourier'
         element_type : str, optional
@@ -304,6 +414,21 @@ class Discretization:
         with an already existing name returns the existing field).
         """
 
+        # the body and, for faces that are not periodic, the periodic cell around it: the body plus a void frame of
+        # nb_void pixels on both sides of every such axis (Domain)
+        self.domain = cell
+        self.nb_body_pixels = tuple(map(int, nb_of_pixels_global))
+        nb_void = [0] * cell.domain_dimension
+        if len(cell.periodic_axes) < cell.domain_dimension:
+            body_pixel_size = cell.domain_size / np.asarray(self.nb_body_pixels)
+            nb_void = [0 if axis in cell.periodic_axes
+                       else max(1, int(np.ceil(cell.void_thickness / body_pixel_size[axis] - 1e-9)))
+                       for axis in range(cell.domain_dimension)]
+            nb_of_pixels_global = tuple(n + 2 * v for n, v in zip(self.nb_body_pixels, nb_void))
+            cell = PeriodicUnitCell(name=cell.name, domain_size=body_pixel_size * np.asarray(nb_of_pixels_global),
+                                    problem_type=cell.problem_type)
+        self.body_pixel_offset = tuple(nb_void)         # global index of the first pixel of the body
+
         self.cell = cell
         self.domain_dimension = cell.domain_dimension
         self.domain_size = cell.domain_size
@@ -311,6 +436,7 @@ class Discretization:
         self.nb_of_pixels_global = tuple(map(int, nb_of_pixels_global))
         # pixel properties
         self.pixel_size = self.domain_size / self.nb_of_pixels_global
+        self.body_origin = np.asarray(self.body_pixel_offset) * self.pixel_size    # the body's lower corner
         self.nb_nodes_per_pixel = None
         self.nodal_points_coordinates = None
         self.nb_vertices_per_pixel = 2 ** self.domain_dimension
@@ -367,14 +493,8 @@ class Discretization:
         self.discretization_type = discretization_type  # only finite elements for now
 
         if discretization_type == 'finite_element':
-            # finite element properties
+            # finite element properties (the element data were filled in above by get_discretization_info)
             self.element_type = element_type
-            self.nb_quad_points_per_pixel = None
-            self.quadrature_weights = None
-            self.quad_points_coord = None
-            self.quad_points_coord_parametric = None
-
-            self.get_discretization_info(element_type)
 
             # full (local) array shapes:
             #   unknown       [f, n, x, y, z]
@@ -404,8 +524,8 @@ class Discretization:
             # Missing stencils (not provided by the element) are skipped with a message.
             try:
                 self.gradient_op = GenericLinearOperator(point_of_origin, self.B_grad_at_pixel_dqnijk)
-            except:
-                print(f'self.gradient_op does not exist ')
+            except AttributeError:
+                print('self.gradient_op does not exist')
             try:
                 # Hessian operator ---> due to muGrid set up, we can't have ij outpu shape. So I reshape the Hessian operator
                 H_deqnijk = self.H_hess_at_pixel_deqnijk
@@ -413,17 +533,17 @@ class Discretization:
                     self.H_hess_at_pixel_deqnijk.reshape(self.domain_dimension * self.domain_dimension,
                                                          *H_deqnijk.shape[2:]))
                 self.hessian_op = GenericLinearOperator(point_of_origin, H_flat_Dqnijk)
-            except:
-                print(f'self.hessian_op does not exist ')
+            except AttributeError:
+                print('self.hessian_op does not exist')
             try:
                 self.interpolation_op = GenericLinearOperator(point_of_origin, self.N_at_quad_points_dqnijk)
-            except:
-                print(f'self.interpolation_op does not exist ')
+            except AttributeError:
+                print('self.interpolation_op does not exist')
 
             try:
                 self.laplacian = GenericLinearOperator(point_of_origin, self.L_laplace_at_pixel_eqnijk)
-            except:
-                print(f'self.interpolation_op does not exist ')
+            except AttributeError:
+                print('self.laplacian does not exist')
 
             # displacement              [f,n,x,y,z]
             # rhs                       [f,n,x,y,z]
@@ -436,12 +556,6 @@ class Discretization:
             # only the array sizes are defined.
             # finite element properties
             self.element_type = element_type
-            self.nb_quad_points_per_pixel = None
-            self.quadrature_weights = None
-            self.quad_points_coord = None
-            self.quad_points_coord_parametric = None
-
-            self.get_discretization_info(element_type)
             self.unknown_size = [*self.cell.unknown_shape, self.nb_nodes_per_pixel, *self.nb_of_pixels]
             self.gradient_size = [*self.cell.gradient_shape, self.nb_quad_points_per_pixel, *self.nb_of_pixels]
             self.material_data_size = [*self.cell.material_data_shape, self.nb_quad_points_per_pixel,
@@ -636,6 +750,34 @@ class Discretization:
             return cupy.asarray(mask_xyz)
         return mask_xyz
 
+    # ------------------------------------------------------------------ the body and its faces (Domain)
+    def body_pixel_mask(self):
+        """Boolean mask ``[x, y(, z)]`` of the local pixels of the body (:func:`muFFTTO.constraints.body_pixel_mask`;
+        every pixel of a periodic cell)."""
+        return constraints.body_pixel_mask(self)
+
+    def face_node_mask(self, face, through_void=False):
+        """Boolean mask ``[n, x, y(, z)]`` of the local nodes on a face of the body
+        (:func:`muFFTTO.constraints.face_node_mask`)."""
+        return constraints.face_node_mask(self, face, through_void=through_void)
+
+    def boundary_constraints(self, prescribed=None, extra_mask=None, extra_values=0.0, fix_void_nodes=False,
+                             name='boundary_constraints'):
+        """The constraints of the clamped and sliding faces of the body, and of further prescribed dofs, a
+        :class:`muFFTTO.constraints.NodalConstraints` (:func:`muFFTTO.constraints.boundary_constraints`)."""
+        return constraints.boundary_constraints(self, prescribed=prescribed, extra_mask=extra_mask,
+                                                extra_values=extra_values, fix_void_nodes=fix_void_nodes, name=name)
+
+    def void_node_mask(self):
+        """Boolean mask ``[n, x, y(, z)]`` of the local nodes that touch no pixel of the body
+        (:func:`muFFTTO.constraints.void_node_mask`)."""
+        return constraints.void_node_mask(self)
+
+    def boundary_forces(self, tractions, name='boundary_forces'):
+        """The consistent nodal forces of tractions ``{face: t}`` on faces of the body (``t`` constant or a function of
+        the physical position), a field of the unknown size (:func:`muFFTTO.constraints.boundary_forces`)."""
+        return constraints.boundary_forces(self, tractions, name=name)
+
     def get_nodal_points_coordinates_with_periodic_nodes(self):
         """Calculate coordinates of nodal points including periodic boundary nodes.
 
@@ -787,8 +929,6 @@ class Discretization:
         gradient ``grad_x u = (B u) . F^-1``.
         """
 
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('Gradient operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
@@ -874,8 +1014,6 @@ class Discretization:
         if isinstance(gradient_field_ijqxyz, np.ndarray):
             raise TypeError("apply_gradient_transposed_operator_mugrid does not support ndarray")
 
-        # if self.nb_nodes_per_pixel > 1:
-        #     warnings.warn('Gradient operator is not tested for multiple nodal points per pixel.')
         # clear div array
         # get quadrature weights
         if apply_weights:
@@ -932,8 +1070,6 @@ class Discretization:
         On an adapted grid (:mod:`muFFTTO.grids`) the Hessian with respect to
         the physical coordinates, ``H_x u = F^-T [H_X u - grad_x u . H_X x] F^-1``.
         """
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
@@ -981,8 +1117,6 @@ class Discretization:
         ``[d, d*d, q, ...]`` scratch field ``'Hessian_u_flat'`` (on an adapted
         grid with respect to the physical coordinates, as there).
         """
-        # if self.nb_nodes_per_pixel > 1:
-        #     warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
@@ -1035,8 +1169,6 @@ class Discretization:
         adapted grid the transpose of the physical Hessian with the physical
         weights ``w_q J`` (:meth:`muFFTTO.grids.AdaptedGrid.hessian_fluxes`).
         """
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('Hessian operator is not tested for multiple nodal points per pixel.')
 
         # if the input is ndArray, create muGrid field out of it
         if isinstance(nodal_field_inxyz, np.ndarray):
@@ -1297,8 +1429,6 @@ class Discretization:
         if isinstance(quad_field_ijqxyz, np.ndarray):
             raise TypeError("apply_N_transposed_operator_mugrid does not support ndarray")
 
-        if self.nb_nodes_per_pixel > 1:
-            warnings.warn('apply_N_transposed_operator_mugrid is not tested for multiple nodal points per pixel.')
         # clear div array
         # get quadrature weights
         if apply_weights:
@@ -2240,10 +2370,11 @@ class Discretization:
         inverted; it is (numerically) zero because the stencil of ``K_ref``
         sums to zero, so the preconditioner annihilates the mean); for
         several nodes per pixel its pseudo-inverse is used.
-        ``np.any(np.all(icoords == 0, axis=0))`` checks whether the local MPI
-        rank owns the pixel/frequency at the origin -- only that rank places
-        the impulse and treats index 0 specially. The impulse response
-        computation is collective (ghost exchange, FFT).
+        The rank that owns the pixel at the origin (``fft.icoords``) places
+        the impulse; the rank whose Fourier subdomain holds ``k = 0``
+        (``fft.ifftfreq``, :meth:`_zero_frequency_index`) treats that block
+        specially. The impulse response computation is collective (ghost
+        exchange, FFT).
 
         """
         if operator is None:
@@ -2310,12 +2441,14 @@ class Discretization:
             G_batch = reshaped_matrices.transpose(2, 0, 1)  # shape: (N, d, d)
             # (transpose returns a view, so the in-place inversion below also updates reshaped_matrices)
             # Invert each matrix using np.linalg.inv (vectorized)
-            if np.any(np.all(self.fft.icoords == 0, axis=0)) and not invert_zero_mode:
+            zero = self._zero_frequency_index()
+            if zero is not None and not invert_zero_mode:
                 # this core has the zero mode: K_hat(0) is singular -> do not invert it, and set it to exactly zero:
                 # it is only zero up to round-off ~ |C_ref| eps, which for a large reference (e.g. E = 1e10) is
                 # orders of magnitude above the inverted blocks ~ 1/|C_ref| and makes G asymmetric and indefinite
-                G_batch[1:, ...] = np.linalg.inv(G_batch[1:, ...])  # shape: (N, d, d)
-                G_batch[0, ...] = 0.0
+                others = np.arange(G_batch.shape[0]) != zero
+                G_batch[others] = np.linalg.inv(G_batch[others])  # shape: (N, d, d)
+                G_batch[zero] = 0.0
             else:
                 G_batch[0:, ...] = np.linalg.inv(G_batch[0:, ...])  # shape: (N, d, d)
 
@@ -2392,13 +2525,13 @@ class Discretization:
             # Transpose to shape (N, n_dof, n_dof) for batch inversion
             G_batch = reshaped_matrices.transpose(2, 0, 1)  # shape: (N, d, d)
             # Invert each matrix using np.linalg.inv (vectorized)
-            if np.any(np.all(self.fft.icoords == 0, axis=0)):  # check if the core has zero mode
+            zero = self._zero_frequency_index()
+            if zero is not None:  # this core has the zero mode
                 # with several nodes per pixel K_hat(0) is singular but not zero
                 # (relative motion of the sub-nodes is resisted) -> pseudo-inverse
-                G_batch[0, ...] = np.linalg.pinv(G_batch[0, ...],
-                                                 rcond=1e-8)  # shape: (N, d, d) # do not invert zero mode
-
-                G_batch[1:, ...] = np.linalg.inv(G_batch[1:, ...])  # shape: (N, d, d) # do not invert zero mode
+                others = np.arange(G_batch.shape[0]) != zero
+                G_batch[zero] = np.linalg.pinv(G_batch[zero], rcond=1e-8)
+                G_batch[others] = np.linalg.inv(G_batch[others])  # shape: (N, d, d)
             else:
                 G_batch[0:, ...] = np.linalg.inv(G_batch[0:, ...])  # shape: (N, d, d)
 
@@ -2408,6 +2541,12 @@ class Discretization:
             preconditioner_diagonals_ininqks.s[...] = G_diag_ijxy.reshape(original_shape_ininqks)[...]
 
         return preconditioner_diagonals_ininqks
+
+    def _zero_frequency_index(self):
+        """The place of ``k = 0`` in the flattened local Fourier subdomain, or None if another MPI rank holds it."""
+        frequency = np.asarray(tensor_operations.to_host(self.fft.ifftfreq))
+        zero = np.flatnonzero(np.all(frequency == 0, axis=0).ravel())
+        return int(zero[0]) if zero.size else None
 
     def get_preconditioner_Jacobi_mugrid(self, material_data_field_ijklqxyz: Field = None,
                                          constitutive: callable = None,

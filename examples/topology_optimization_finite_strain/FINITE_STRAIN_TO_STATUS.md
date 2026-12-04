@@ -91,3 +91,11 @@ Results 32^2 (tmc4, 13:19):
   much better at large strain (0.051/0.056 vs 0.063 at 24 %; initial 0.036 / no equilibrium in y), but up to
   10 % too stiff at 10-15 %. New tools: `compare_designs.py <run>` (initial geometry vs optimized: designs,
   deformed cells, curves, error), `plot_deformation.py` now uses the run's target/levels and never overwrites.
+
+## Trust-region state solve (2026-12-03)
+
+The Newton-CG of the state problem stopped in the first design evaluation (`(p, K p) <= 0`: thin members buckle,
+the tangent is indefinite). `example_2D_finite_strain_TO.py` now minimizes the strain energy with NuMPI's
+`tr_newton_bounded` (preconditioned Steihaug; Green or Green-Jacobi with the scaling of the tangent at the start of
+each solve, fixed within it), steps with some det F <= 0 rejected, the same fallback load stepping. 32^2, Green-Jacobi:
+210 L-BFGS iterations, 68 s, F 1.147 (mismatch 0.140, phase field 1.007), as the first run above.

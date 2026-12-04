@@ -78,6 +78,106 @@ Unreleased
   - Tests in `test/test_grids.py` (Hessian, Laplacian, hourglass control, TO; 2 MPI ranks, GPU),
     `test_density_filter.py`, `test_error_bounds.py`, `test_sparse_assembly.py`.
 
+* Non-periodic boundary conditions, steps B1-B3 of the restructuring (`docs/theory.md` section 9).
+  - New `domain.Domain(domain_size, problem_type, boundaries={face: kind}, void_thickness=t)`: a body whose faces
+    are `'periodic'`, `'free'`, `'clamped'` or `'sliding'` (a face that is not given is periodic, or free opposite a
+    given one). `Discretization(body, nb_of_pixels_global=<pixels of the body>)` computes on the body surrounded by a
+    void frame of `ceil(t / h)` pixels on every face that is not periodic (`disc.domain`, `disc.nb_body_pixels`,
+    `disc.body_pixel_offset`, `disc.body_origin`). `PeriodicUnitCell` is a domain with all faces periodic
+    (unchanged).
+  - `disc.body_pixel_mask()`, `disc.face_node_mask(face, through_void=False)`, `disc.boundary_constraints(prescribed)`
+    (a `NodalConstraints` that fixes the whole grid plane of every clamped or sliding face, through the void frame),
+    `disc.boundary_forces({face: traction})` (consistent nodal forces); also as functions in `constraints.py`.
+  - New `preconditioners.CorrectedGreen(disc, C_ref, constraints)`: the inverse of the clamped reference problem
+    `(Q K_ref Q)^-1` by the capacitance matrix of the fixed dofs, solved by an FFT over full clamped planes, an
+    inner PCG with the plane FFTs (planes of several directions), dense or by inner CG. Eigenvalues at most 1 for
+    `C <= C_ref`; the number of CG iterations does not grow under refinement (the projected Green's does). MPI and
+    GPU. Ported from the corrected-Green study (`muFFTTO-dual-preconditioner`, `linear_elastic_mesh_study`).
+  - Examples `examples/boundary_conditions/` (2D cantilever, 3D clamped box, layer on a substrate), tests
+    `test/test_boundaries.py` (the Domain API reproduces the hand-built cantilever, beam theory, exact inverse of the
+    reference, spectrum bounded by 1, mesh independence, 2 MPI ranks, GPU).
+  - Not yet: faces of adapted grids (`boundary_forces` raises), forces for elements with several nodes per pixel.
+    Faces of adapted grids followed in step B4 (below).
+
+* Examples on bodies with faces (2026-12-04):
+  - `phase_field_fracture.CrackDensity.apply_operator(..., solid_q=1.0)` and `.rhs(..., solid_q=1.0)`: the damage
+    equation in the material only (1 in the material, 0 in a void frame or a notch), with the natural boundary
+    condition on its faces. Default unchanged, bit for bit.
+  - Example `examples/phase_field_fracture/example_2D_phase_field_fracture_notched_plate.py`: the single-edge-notched
+    tension test (a plate pulled by its grips, `Domain` + `CorrectedGreen`) on a regular grid and on a grid graded
+    towards the crack path, against Griffith with the toughness the grid dissipates.
+  - `examples/internal_contact/`: `example_2D_third_medium_contact_mean_strain.py` (periodic cell, mean shear)
+    replaces `Example_2d_third_medium_contact_tr_minimal.py`, which failed silently from $H_{10} = -0.44$ on
+    (`docs/known_issues.md` "Fixed"); `example_2D_third_medium_contact_dirichlet.py` loads the same frame by two
+    grips (Dirichlet conditions, corrected Green). The two scripts have the same structure.
+  - `docs/examples/boundary_conditions.md` (the page of `examples/boundary_conditions/`); the pages of internal
+    contact and phase-field fracture describe the new examples.
+  - Every example builds the Green preconditioner with `preconditioners.Green(disc, C_ref)` and passes
+    `prec=preconditioner.apply`, instead of `get_preconditioner_Green_mugrid` and a wrapper around
+    `apply_preconditioner_mugrid` (the same operator; results equal up to round-off, `docs/examples` and
+    `docs/theory.md` section 5.6 updated). The Green-Jacobi and dual preconditioners of the comparison examples
+    stay written out.
+  - `examples/homogenization/constrained_nodes/`: the clamped beam (2D) and the twisted beam (3D) are bodies with
+    faces (`Domain`, `boundary_constraints`, `boundary_forces`, `CorrectedGreen`) instead of hand-built masks and
+    nodal forces; same deflection and twist. The plate with a pressurized hole is a free body (its constraint mask
+    was empty) and checks the average-stress theorem. The periodic example with constrained nodes keeps
+    `NodalConstraints` by hand.
+
+* Grid adaptation, materials and the finite-strain TO example (2026-12-03, `docs/known_issues.md` "Fixed"):
+  - `grid_adaptation`: rectangular grids of square pixels (`adapt_grid(..., cell=, fixed_components=)`); on a body
+    with faces `zecevic` / `snap` take the geometry on the body, keep the void frame and let the face nodes slide
+    along the faces (`boundary='sliding'`) or keep them (`'fixed'`). Square grids bit-identical.
+  - `get_lame_parameters_from_bulk_and_shear` uses the 3D bulk modulus in 2D too (plane strain), like
+    `get_elastic_material_tensor` (it used the in-plane one; results of 2D callers change).
+  - `get_orthotropic_stiffness_tensor_plane_stress` (the former formula); `..._plane_strain` needs `E3`, `nu13`,
+    `nu23` and returns the in-plane block of the 3D stiffness.
+  - `examples/topology_optimization_finite_strain/example_2D_finite_strain_TO.py`: the state by NuMPI's trust-region
+    Newton-CG (it stopped at the first indefinite tangent); it runs again.
+
+* Contact and direct solvers with boundary conditions; isoparametric biquadratic elements (2026-12-03):
+  - `disc.boundary_constraints(prescribed, extra_mask=..., extra_values=..., fix_void_nodes=False)`: further
+    prescribed dofs (e.g. the nodes in contact with an obstacle) on top of the faces, and the nodes inside the void
+    frame fixed for a direct solver (`disc.void_node_mask()`); `NodalConstraints.reactions(K, u, f)` (`P (K u - f)`,
+    contact or support forces) and `NodalConstraints.fixed_unknowns` (flat indices for
+    `solvers_nonlinear.trust_region_exact`).
+  - `CorrectedGreen` with full planes and further fixed dofs: the planes keep their FFT solve, the further dofs a
+    Schur complement (`'planes'`, `nb_extra`); the Hertz contact example uses it instead of the dense solve.
+  - `grid.set_grid_deformation` also takes the positions of all nodes (`grid.regular_node_coordinates()`): biquadratic
+    elements are then isoparametric (curved rows of nodes with quadratic edges).
+  - Example `examples/boundary_conditions/example_2D_buckling_elastica.py`: a column clamped at both ends,
+    compressed by a prescribed displacement (finite strain, Q2, trust region with a sparse direct solver), buckles at
+    Euler's load and follows the elastica; figure and video.
+  - Removed the unused `v0_otsu`, `v0_grid_adaptation_arbitrary`, `v1_grid_adaptation_methods_Zecevic` and
+    `v1_grid_adaptation_methods_Zecevic_arbitrary`.
+
+* Library inspection (2026-12-03, `docs/known_issues.md` "Fixed"):
+  - A discretization builds its element once (it was built twice): about half the setup time.
+  - JAX (shape-function derivatives of the reference element only) runs on the CPU unless `JAX_PLATFORMS` is set:
+    it no longer takes the GPU memory that the CuPy fields need.
+  - The Green preconditioner finds the zero frequency from the Fourier frequencies (`fft.ifftfreq`) instead of
+    assuming that it sits where the real-space origin is; results unchanged, 4 MPI ranks tested.
+  - Removed the stale "not tested for multiple nodal points per pixel" warnings; the operator setup catches only a
+    missing stencil and names the right operator.
+
+* Faces of adapted grids, step B4 of the restructuring (`docs/theory.md` section 9.4).
+  - `boundary_forces` integrates over the physical face, where the nodes of the grid are: `f_a = int N_a t dA` over
+    the segments (2D) or bilinear quadrilaterals (3D) between the face nodes, 2 Gauss points per direction. A
+    traction is a constant or a function `t(x)` of the physical position. On the regular grid the forces of a constant
+    traction are those of B1 (to round-off).
+  - New `constraints.face_nodes(disc, face)`: the physical positions of the nodes of a face, gathered on every MPI
+    rank (the periodic axes of the face closed), and the local nodes on it.
+  - `boundary_constraints` checks on an adapted grid that every sliding face is still a plane normal to its axis
+    (its constraint fixes the axis component); clamped and free faces may be curved.
+  - `CorrectedGreen` works on adapted grids unchanged: it inverts the clamped reference problem of the regular grid
+    (as `Green`, it does not see the grid).
+  - Example `examples/boundary_conditions/example_2D_hertz_contact_graded_grid.py`: a rigid cylinder pressed into a
+    layer, the contact by Dirichlet conditions (active set) on a regular and a graded grid, against Hertz. Tests: forces
+    over bent and tilted faces (2D, 3D), patch test on distorted grids with sliding faces (Q1, P1, hexahedra), the
+    sliding-face check, the adapted cases in the serial = 2 ranks and CPU = GPU tests.
+  - `examples/boundary_conditions/overview_boundary_conditions.py`: one overview sheet of the boundary conditions
+    (B1-B4), every panel computed with the library.
+  - Still not: forces for elements with several nodes per pixel (biquadratic).
+
 * Direct solution of (finite-strain) cell problems, serial:
   - `muFFTTO/direct_solvers.py`: symmetric sparse factorisation with the inertia (number of negative eigenvalues);
     backends SciPy (default, SuperLU without pivoting, pip-installable), MUMPS and cuDSS (optional).

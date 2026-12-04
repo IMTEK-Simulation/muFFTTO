@@ -1,25 +1,35 @@
 """
-3D torsion of a clamped beam under a torque applied as dead forces on the top face, finite strain, solved as an ENERGY
+3D torsion of a clamped beam under a torque applied as dead forces on its free end, finite strain, solved as an ENERGY
 MINIMIZATION with the trust-region Newton-CG method (NuMPI tr_newton_bounded through solvers_nonlinear.minimize).
 
     Pi(u) = int_beam W(F) dx - f . u,      F = I + grad u,   W neo-Hookean
     grad Pi = B^T W P(F) - f
     hess Pi = B^T W C(F) B
 
-Geometry as in example_3D_elasticity_beam_buckling.py: a beam with a square cross-section along z, surrounded on all six
-sides by zero-stiffness (vacuum) voxels, bottom face clamped. The top face carries tangential nodal forces
-f_i = T w_i (-(y_i - y_c), x_i - x_c, 0) / sum_j w_j r_j^2  (w = consistent face weights), a pure torque T about the
-beam axis (zero net force). The forces are DEAD loads: they keep their direction, so when the top face has rotated by
-phi their moment about the axis is only T cos(phi) and the twist stays below 90 degrees.
+The beam (square cross-section b x b, length L along z) is a body with faces (domain.Domain): muFFTTO surrounds it
+with a void frame (zero stiffness) on every face that is not periodic. The face z = 0 ('back') is clamped, the others
+are free. The free end z = L ('front') carries the traction
+
+    t(x) = T (-(y - y_c), x - x_c, 0) / I_p,      I_p = b^4 / 6 (polar moment of the section),
+
+a pure torque T about the beam axis (zero net force); disc.boundary_forces turns it into consistent nodal forces, whose
+moment is exactly T. The forces are DEAD loads: they keep their direction, so when the end has rotated by phi their
+moment about the axis is only T cos(phi) and the twist stays below 90 degrees.
 
 Reference: Saint-Venant torsion of a square section, J = 0.1406 b^4, with the dead-load moment,
-    T cos(phi) = G J phi / L      (rigid rotation of the top face, linear torsion, free warping).
-The clamped bottom restrains warping, which makes the beam slightly stiffer near the clamp.
+    T cos(phi) = G J phi / L      (rigid rotation of the end face, linear torsion, free warping).
+The clamp restrains warping, which makes the beam slightly stiffer near it.
 
-Constraints: the optimizer only sees the free dofs (beam nodes without the clamped face), Q is applied inside the
-callbacks as in the buckling example.
+Constraints: the optimizer only sees the free dofs. Q (disc.boundary_constraints(fix_void_nodes=True)) fixes the
+clamped face and the nodes of the void frame that touch no voxel of the beam (they carry no stiffness); it is applied
+inside the callbacks.
 
-usage:  DEVICE=gpu python example_3D_elasticity_beam_torsion.py      (PRECONDITIONER=Green_Jacobi optional)
+Preconditioner of the inner CG (PRECONDITIONER):
+    'CorrectedGreen' (default)  (Q K_ref Q)^-1 of the clamped reference beam material (preconditioners.CorrectedGreen)
+    'Green'                     Q G Q, the Green operator of the reference material, projected
+    'Green_Jacobi'              Q D^-1/2 G_2muI D^-1/2 Q, D the diagonal of the current tangent
+
+usage:  DEVICE=gpu python example_3D_elasticity_beam_torsion.py      (PRECONDITIONER=Green optional)
 """
 import sys
 import os
@@ -34,6 +44,7 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from muFFTTO import domain
 from muFFTTO import material_models
+from muFFTTO import preconditioners
 from muFFTTO import solvers_nonlinear
 from muFFTTO import tensor_operations
 
@@ -43,42 +54,31 @@ if device == 'gpu':
 else:
     xp = np
 
-problem_type = 'elasticity'
-discretization_type = 'finite_element'
-element_type = 'trilinear_hexahedron'
 formulation = 'finite_strain'
 
-# cubic voxels of fixed size; vacuum on all six sides
+# the beam: cubic voxels of fixed size, a frame of vacuum voxels on all six sides
 pixel_size = 1 / 32
 nb_beam_pixels = (8, 8, 64)  # beam cross-section x, y and length z in voxels
 vacuum_thickness = int(os.environ.get('VACUUM', 4))  # number of vacuum voxels on each side
-number_of_pixels = tuple(n + 2 * vacuum_thickness for n in nb_beam_pixels)
-domain_size = [n * pixel_size for n in number_of_pixels]
+beam_width = nb_beam_pixels[0] * pixel_size
+beam_length = nb_beam_pixels[2] * pixel_size
 
-my_cell = domain.PeriodicUnitCell(domain_size=domain_size,
-                                  problem_type=problem_type)
-
-discretization = domain.Discretization(cell=my_cell,
-                                       nb_of_pixels_global=number_of_pixels,
-                                       discretization_type=discretization_type,
-                                       element_type=element_type,
-                                       device=device)
+beam = domain.Domain([beam_width, beam_width, beam_length], 'elasticity', void_thickness=vacuum_thickness * pixel_size,
+                     boundaries={'left': 'free', 'right': 'free', 'bottom': 'free', 'top': 'free',
+                                 'back': 'clamped', 'front': 'free'})     # z = 0 clamped, the torque on z = L
+discretization = domain.Discretization(beam, nb_of_pixels_global=nb_beam_pixels,
+                                       element_type='trilinear_hexahedron', device=device)
 comm = discretization.communicator
 dim = discretization.domain_dimension
+number_of_pixels = discretization.nb_of_pixels_global  # the beam and the frame
 start_time = time.time()
 
-# beam voxels and nodes, by GLOBAL voxel index (MPI-safe); node (ix, iy, iz) is the lower corner of voxel (ix, iy, iz)
-ix, iy, iz = discretization.fft.icoords
-beam_lo = [vacuum_thickness] * dim  # first beam voxel per direction
-beam_hi = [vacuum_thickness + n for n in nb_beam_pixels]  # last beam voxel + 1 per direction
-beam_pixels_host = ((ix >= beam_lo[0]) & (ix < beam_hi[0]) & (iy >= beam_lo[1]) & (iy < beam_hi[1])
-                    & (iz >= beam_lo[2]) & (iz < beam_hi[2]))
+beam_pixels_host = discretization.body_pixel_mask()
 beam_pixels = xp.asarray(beam_pixels_host)
 vacuum_pixels = ~beam_pixels
-beam_nodes = ((ix >= beam_lo[0]) & (ix <= beam_hi[0]) & (iy >= beam_lo[1]) & (iy <= beam_hi[1])
-              & (iz >= beam_lo[2]) & (iz <= beam_hi[2]))
-bottom_nodes = beam_nodes & (iz == beam_lo[2])
-top_nodes = beam_nodes & (iz == beam_hi[2])
+end_nodes = discretization.face_node_mask('front')[0]  # the nodes of the loaded end z = L
+beam_lo = list(discretization.body_pixel_offset)  # first beam voxel per direction (for the saved data)
+beam_hi = [lo + n for lo, n in zip(beam_lo, nb_beam_pixels)]  # last beam voxel + 1 per direction
 
 # ----------------------------------------------------------------------
 # material: neo-Hookean beam, zero stiffness in the vacuum
@@ -98,27 +98,27 @@ material = material_models.NeoHookean(discretization=discretization,
                                       name='neo_hookean_beam')
 
 # ----------------------------------------------------------------------
-# free dofs: beam nodes without the clamped bottom face (Q = multiplication by free_dofs)
-free_dofs = xp.zeros(discretization.get_unknown_size_field(name='u').s.shape)
-free_dofs[:, 0, xp.asarray(beam_nodes & ~bottom_nodes)] = 1.0
+# free dofs: Q zeroes the clamped face and the nodes of the frame that touch no beam voxel
+bc = discretization.boundary_constraints(fix_void_nodes=True)
 
-# torque on the top face: tangential dead forces, consistent face weights (1/2 per boundary direction)
-beam_length = nb_beam_pixels[2] * pixel_size
-beam_width = nb_beam_pixels[0] * pixel_size
+# torque on the free end: the traction t = T (-(y - y_c), x - x_c, 0) / I_p for T = 1, as consistent nodal forces
 torsion_constant = 0.1406 * beam_width ** 4  # Saint-Venant J of a square section
 torsional_stiffness = mu * torsion_constant / beam_length  # G J / L
 T_max = 2.0 * torsional_stiffness  # linear twist of 2 rad; the dead-load moment T cos(phi) limits it to ~59 degrees
 nb_increments = 50
 
-face_weights = (np.where((ix == beam_lo[0]) | (ix == beam_hi[0]), 0.5, 1.0)
-                * np.where((iy == beam_lo[1]) | (iy == beam_hi[1]), 0.5, 1.0))
-centre = 0.5 * (beam_lo[0] + beam_hi[0]) * pixel_size  # beam axis at x = y = centre
-rx, ry = ix * pixel_size - centre, iy * pixel_size - centre  # position of the nodes relative to the axis
-polar_sum = np.sum((face_weights * (rx ** 2 + ry ** 2))[top_nodes])
-unit_load_field = discretization.get_unknown_size_field(name='unit_load_field')  # nodal forces for T = 1
-unit_load_field.s[...] = 0
-unit_load_field.s[0, 0, xp.asarray(top_nodes)] = xp.asarray(-(face_weights * ry)[top_nodes] / polar_sum)
-unit_load_field.s[1, 0, xp.asarray(top_nodes)] = xp.asarray((face_weights * rx)[top_nodes] / polar_sum)
+centre = discretization.body_origin[:2] + beam_width / 2  # the beam axis at (x_c, y_c)
+polar_moment = beam_width ** 4 / 6
+
+
+def unit_torque_traction(x):
+    return [-(x[1] - centre[1]) / polar_moment, (x[0] - centre[0]) / polar_moment, np.zeros_like(x[0])]
+
+
+unit_load_field = discretization.boundary_forces({'front': unit_torque_traction}, name='unit_load_field')
+
+ix, iy, iz = discretization.fft.icoords
+rx, ry = ix * pixel_size - centre[0], iy * pixel_size - centre[1]  # position of the nodes relative to the axis
 
 # ----------------------------------------------------------------------
 # fields
@@ -149,7 +149,8 @@ def to_optimizer(array):
 
 def set_F(x):
     """F = I + grad(Q x); returns min det F over the beam voxels (vacuum voxels are irrelevant)."""
-    x_field.s[...] = xp.asarray(x).reshape(u_shape) * free_dofs
+    x_field.s[...] = xp.asarray(x).reshape(u_shape)
+    bc.apply_free_node_projection(x_field)
     discretization.apply_gradient_operator_mugrid(u_inxyz=x_field, grad_u_ijqxyz=F_field)
     for d in range(dim):
         F_field.s[d, d] += 1.0
@@ -188,7 +189,8 @@ def fun_grad(x):
     discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=P_field,
                                                              div_u_fnxyz=grad_field,
                                                              apply_weights=True)
-    grad_field.s[...] = (grad_field.s - load_factor * unit_load_field.s) * free_dofs
+    grad_field.s[...] -= load_factor * unit_load_field.s
+    bc.apply_free_node_projection(grad_field)
     return Pi, to_optimizer(grad_field.s)
 
 
@@ -205,41 +207,43 @@ def hessp(x, v):
         C_field.s[:, :, :, :, :, vacuum_pixels] = 0.0
         tangent_cache['x'] = np.array(x, copy=True)
         tangent_cache['load'] = load_factor
-    v_field.s[...] = xp.asarray(v).reshape(u_shape) * free_dofs
-    discretization.fft.communicate_ghosts(v_field)
+    v_field.s[...] = xp.asarray(v).reshape(u_shape)
+    bc.apply_free_node_projection(v_field)
     discretization.apply_system_matrix_mugrid(material_data_field=C_field,
                                               input_field_inxyz=v_field,
                                               output_field_inxyz=Hv_field,
                                               formulation=formulation)
-    discretization.fft.communicate_ghosts(Hv_field)
-    return to_optimizer(Hv_field.s * free_dofs)
+    bc.apply_free_node_projection(Hv_field)
+    return to_optimizer(Hv_field.s)
 
 
 # Preconditioner M of the inner (Steihaug) CG, applied as Q M Q:
-#   'Green'        G = (B^T C_ref B)^-1, C_ref = beam tangent at F = I; fixed
-#   'Green_Jacobi' D^-1/2 G_2muI D^-1/2, D = diag(B^T A B) of the current tangent A, reference 2 mu I
-preconditioner_type = os.environ.get('PRECONDITIONER', 'Green')  # 'Green' or 'Green_Jacobi'
+#   'CorrectedGreen' (Q K_ref Q)^-1 of the clamped beam material at F = I (it knows the clamp); fixed
+#   'Green'          G = (B^T C_ref B)^-1, C_ref = beam tangent at F = I; fixed
+#   'Green_Jacobi'   D^-1/2 G_2muI D^-1/2, D = diag(B^T A B) of the current tangent A, reference 2 mu I
+preconditioner_type = os.environ.get('PRECONDITIONER', 'CorrectedGreen')
 # when Green-Jacobi is rebuilt from the current tangent: 'increment' = at the start of every load increment
 # (fixed within one trust-region solve, the trust region is measured in the M-norm), 'iterate' = also after every
 # accepted trust-region iterate (optimizer callback, between two Steihaug solves, never inside one)
 preconditioner_update = os.environ.get('PRECONDITIONER_UPDATE', 'iterate')
 
-i2 = np.eye(dim)
-I4rt = np.einsum('ik,jl->ijkl', i2, i2)
 elastic_C_ref = material_models.get_elastic_tensor_from_lame(dim=dim, lam=lam, mu=mu)
-# distinct names: two Green operators on one discretization must not share a field
-green_C_ref = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=elastic_C_ref,
-                                                             name='green_C_ref')
-if preconditioner_type == 'Green_Jacobi':
-    green_2muI = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=2 * mu * I4rt,
-                                                                name='green_2muI')
+if preconditioner_type == 'CorrectedGreen':
+    # the corrected Green operator needs the clamp only (a full grid plane, inverted by an FFT over the plane)
+    green = preconditioners.CorrectedGreen(discretization, elastic_C_ref,
+                                           discretization.boundary_constraints(name='clamp'), formulation=formulation)
+elif preconditioner_type == 'Green':
+    green = preconditioners.Green(discretization, elastic_C_ref)
+else:
+    green = preconditioners.Green(discretization, 2 * mu * np.einsum('ik,jl->ijkl', np.eye(dim), np.eye(dim)),
+                                  name='green_2muI')
 jacobi_field = None
 
 
 def update_preconditioner(x):
     """Green-Jacobi: D^-1/2 of the tangent at x."""
     global jacobi_field
-    if preconditioner_type == 'Green':
+    if preconditioner_type != 'Green_Jacobi':
         return
     set_F(x)
     with np.errstate(invalid='ignore', divide='ignore'):
@@ -251,39 +255,34 @@ def update_preconditioner(x):
                                                                    formulation=formulation, zero_threshold=0.0)
 
 
-def apply_green(green, input_field, output_field):
-    discretization.fft.communicate_ghosts(input_field)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green,
-                                               input_nodal_field_fnxyz=input_field,
-                                               output_nodal_field_fnxyz=output_field)
-
-
 def precond(r):
     """Q M Q r."""
-    r_field.s[...] = xp.asarray(r).reshape(u_shape) * free_dofs
-    if preconditioner_type == 'Green':
-        apply_green(green_C_ref, r_field, Mr_field)
-    else:  # Green-Jacobi
+    r_field.s[...] = xp.asarray(r).reshape(u_shape)
+    bc.apply_free_node_projection(r_field)
+    if preconditioner_type == 'Green_Jacobi':
         r_field.s[...] *= jacobi_field.s
-        apply_green(green_2muI, r_field, Mr_field)
+        green.apply(r_field, Mr_field)
         Mr_field.s[...] *= jacobi_field.s
-    return to_optimizer(Mr_field.s * free_dofs)
+    else:
+        green.apply(r_field, Mr_field)
+    bc.apply_free_node_projection(Mr_field)
+    return to_optimizer(Mr_field.s)
 
 
 def top_rotation(u_s):
-    """Rotation angle of the top face about z (least squares over its nodes) and its mean axial displacement."""
-    r0 = np.stack([rx[top_nodes], ry[top_nodes]])  # reference positions relative to the axis
-    r = r0 + u_s[:2, 0][:, top_nodes]
+    """Rotation angle of the loaded end about z (least squares over its nodes) and its mean axial displacement."""
+    r0 = np.stack([rx[end_nodes], ry[end_nodes]])  # reference positions relative to the axis
+    r = r0 + u_s[:2, 0][:, end_nodes]
     r = r - r.mean(axis=1, keepdims=True)  # relative to the deformed centroid
     cross = discretization.mpi_reduction.sum(np.asarray(np.sum(r0[0] * r[1] - r0[1] * r[0])))
     dot = discretization.mpi_reduction.sum(np.asarray(np.sum(r0[0] * r[0] + r0[1] * r[1])))
-    u_z = discretization.mpi_reduction.sum(np.asarray(np.sum(u_s[2, 0][top_nodes])))
-    return float(np.arctan2(cross, dot)), float(u_z) / nb_top_nodes
+    u_z = discretization.mpi_reduction.sum(np.asarray(np.sum(u_s[2, 0][end_nodes])))
+    return float(np.arctan2(cross, dot)), float(u_z) / nb_end_nodes
 
 
 # ----------------------------------------------------------------------
 # incremental loading
-nb_top_nodes = discretization.mpi_reduction.sum(np.asarray(np.sum(top_nodes)))
+nb_end_nodes = discretization.mpi_reduction.sum(np.asarray(np.sum(end_nodes)))
 u = np.zeros(int(np.prod(u_shape)))
 history = {'T': [0.0], 'twist': [0.0], 'top_u_z': [0.0], 'min_J': [1.0], 'nit': [0], 'nhessp': [0], 'nb_cg': [0],
            'time': [0.0]}
@@ -378,15 +377,15 @@ if comm.size == 1:
     axes[0].plot(np.degrees(phi), phi, color='0.6', lw=1, ls='--', label=r'linear: $T = GJ\varphi/L$')
     axes[0].plot(np.degrees(history['twist']), T_ratio, 'o', color='#2a78d6', ms=4,
                  label='FE 3D, neo-Hookean, trust-region Newton')
-    axes[0].set_xlabel(r'twist of the top face $\varphi$ [deg]')
+    axes[0].set_xlabel(r'twist of the loaded end $\varphi$ [deg]')
     axes[0].set_ylabel(r'$T L / (G J)$')
     axes[0].set_xlim(0, np.degrees(max(history['twist'])) * 1.15)
     axes[0].set_ylim(0, T_ratio.max() * 1.1)
     axes[0].legend(frameon=False, fontsize=7.5, loc='upper left')
     axes[1].plot(np.degrees(history['twist']), np.array(history['top_u_z']) / beam_length, 'o-', color='#2a78d6',
                  ms=4, lw=1)
-    axes[1].set_xlabel(r'twist of the top face $\varphi$ [deg]')
-    axes[1].set_ylabel(r'axial displacement of the top $u_z / L$')
+    axes[1].set_xlabel(r'twist of the loaded end $\varphi$ [deg]')
+    axes[1].set_ylabel(r'axial displacement of the loaded end $u_z / L$')
     for ax in axes:
         ax.grid(True, color='0.9', lw=0.5)
     fig.suptitle(f'3D torsion, beam {nb_beam_pixels[0]}x{nb_beam_pixels[1]}x{nb_beam_pixels[2]} voxels, '

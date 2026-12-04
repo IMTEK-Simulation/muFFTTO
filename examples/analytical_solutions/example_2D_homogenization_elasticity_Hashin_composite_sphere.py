@@ -8,6 +8,7 @@ import time
 from mpi4py import MPI
 
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import solvers
 from muFFTTO import material_models
 
@@ -82,7 +83,6 @@ material_data_field_C.s[..., mask_core] = C_core[..., None, None]
 material_data_field_C.s[..., mask_shell] = C_shell[..., None, None]
 
 
-
 def K_fun(x, Ax):
     discretization.apply_system_matrix_mugrid(material_data_field=material_data_field_C,
                                               input_field_inxyz=x,
@@ -91,20 +91,8 @@ def K_fun(x, Ax):
     discretization.fft.communicate_ghosts(Ax)
 
 
-preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_0_ref)
-
-
-def M_fun(x, Px):
-    """
-    Function to compute the product of the Preconditioner matrix with a vector.
-    The Preconditioner is represented by the convolution operator.
-    """
-    discretization.fft.communicate_ghosts(x)
-    discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                               input_nodal_field_fnxyz=x,
-                                               output_nodal_field_fnxyz=Px)
-    # Px.s[...] = 1 * x.s[...]
-    # print()
+# Green preconditioner: the inverse of the stiffness of a homogeneous reference material (block-diagonal in Fourier)
+preconditioner = preconditioners.Green(discretization, C_0_ref)
 
 
 # Set up right hand side
@@ -134,7 +122,7 @@ solvers.conjugate_gradients(
     hessp=K_fun,  # linear operator
     b=rhs_field,
     x=solution_field,
-    P=M_fun,
+    P=preconditioner.apply,
     tol=1e-8,
     maxiter=2000,
     callback=callback)
@@ -223,7 +211,7 @@ for i in range(dim):
             hessp=K_fun,  # linear operator
             b=rhs_field,
             x=solution_field,
-            P=M_fun,
+            P=preconditioner.apply,
             tol=1e-6,
             maxiter=2000,
             callback=callback)

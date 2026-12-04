@@ -22,8 +22,9 @@ sections below.
 6. [Effective (homogenized) properties](#6-effective-homogenized-properties)
 7. [Topology optimization](#7-topology-optimization)
 8. [Adapted grids](#8-adapted-grids)
-9. [Notation and array conventions](#9-notation-and-array-conventions)
-10. [References](#references)
+9. [Bodies with faces: non-periodic boundary conditions](#9-bodies-with-faces-non-periodic-boundary-conditions)
+10. [Notation and array conventions](#10-notation-and-array-conventions)
+11. [References](#references)
 
 **The pipeline at a glance.** Almost every example follows the same steps:
 
@@ -455,8 +456,8 @@ All fields are `muGrid.Field` objects from
   `muGrid.FFTEngine` is created with one ghost layer on each side, and
   `fft.communicate_ghosts(field)` fills it: an MPI halo exchange plus the
   periodic wrap-around. All `*_mugrid` operators call it themselves. The
-  user-written `K_fun`/`M_fun` wrappers in the examples call it once more on
-  their output, which is harmless.
+  user-written `K_fun` wrappers in the examples call it once more on their
+  output, which is harmless.
 
 ### 4.6 MPI domain decomposition
 
@@ -644,7 +645,7 @@ the code:
 
 ```python
 import numpy as np
-from muFFTTO import domain, material_models, solvers, geometry
+from muFFTTO import domain, geometry, material_models, preconditioners, solvers
 
 # 1. cell + discretization
 cell = domain.PeriodicUnitCell(domain_size=[1, 1], problem_type='elasticity')
@@ -666,11 +667,7 @@ def K_fun(x, Ax):
     disc.apply_system_matrix_mugrid(material_data_field=C, input_field_inxyz=x,
                                     output_field_inxyz=Ax, formulation='small_strain')
 
-G_hat = disc.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_1)
-def M_fun(r, z):
-    disc.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=G_hat,
-                                     input_nodal_field_fnxyz=r,
-                                     output_nodal_field_fnxyz=z)
+M = preconditioners.Green(disc, C_1)              # (K_ref)^-1, block-diagonal in Fourier space
 
 # 4. one cell problem per unit load case -> columns of C_eff
 E_field = disc.get_gradient_size_field(name='E')
@@ -686,8 +683,7 @@ for k in range(dim):
                             macro_gradient_field_ijqxyz=E_field, rhs_inxyz=rhs)
         u.s.fill(0)
         solvers.conjugate_gradients(comm=disc.communicator, fc=disc.field_collection,
-                                           hessp=K_fun, b=rhs, x=u, P=M_fun,
-                                           tol=1e-6, rtol=True, maxiter=1000)
+                                    hessp=K_fun, b=rhs, x=u, P=M.apply, tol=1e-6, maxiter=1000)
         C_eff[k, l] = disc.get_homogenized_stress_mugrid(
             material_data_field_ijklqxyz=C, displacement_field_inxyz=u,
             macro_gradient_field_ijqxyz=E_field, formulation='small_strain')
@@ -1087,8 +1083,8 @@ Conventions:
 An adaptation method is any function that returns the vertex coordinates (and,
 if it decides the phases, the phase of every pixel); the library only needs
 `x`. Two methods take a discretization and return `x, phase` directly
-(`muFFTTO/grid_adaptation.py`, 2D, square grids; computed on MPI rank 0 and
-broadcast):
+(`muFFTTO/grid_adaptation.py`, 2D, grids of square pixels, also rectangular;
+computed on MPI rank 0 and broadcast):
 
 * `grid_adaptation.zecevic(disc, geometry)`: spring-based conformal grid
   (Zecevic, Lebensohn & Capolungo). Every pixel keeps the phase of its centre;
@@ -1098,6 +1094,14 @@ broadcast):
 * `grid_adaptation.snap(disc, geometry)`: nodes snapped onto the interface
   along the grid edges, Laplace relaxation of the rest; cheaper, but elements
   crossed diagonally by the interface stay cut.
+
+On a body with faces (§9) both take the geometry on the body (its unit cell,
+stretched to the body), keep the void frame where it is, and let the nodes of
+a face slide along it (`boundary='sliding'`, the default: the face stays
+planar, as a sliding face needs) or keep them (`boundary='fixed'`); outside the
+body the geometry takes the phase of the nearest body point, so the faces are
+not interfaces. Internally these are fixed components of the node
+displacement (`adapt_grid(..., fixed_components=...)`).
 
 Older modules produce nodal coordinates in their own layouts; their
 difference from the regular coordinates is the grid displacement:
@@ -1110,9 +1114,7 @@ difference from the regular coordinates is the grid displacement:
   version for arbitrary microstructures (`adapt_grid_to_arbitrary_shape`:
   edges and phases of a fine image from `muFFTTO/otsu.py`, interface nodes
   projected onto the nearest edge, spring relaxation, majority-vote labels on
-  the final grid), layout `P[xy, i, j]` as above. (`v0_grid_adaptation_arbitrary.py`,
-  `run_grid_adaptation_workflow`, is its older version with arrays row-major
-  in y, `P[xy, j, i]`: transpose them for `set_grid_deformation`.)
+  the final grid), layout `P[xy, i, j]` as above.
 * `muFFTTO/analytical_grid_adaptation.py`: a non-periodic reference
   implementation on $[-L,L]^2$ with a fixed outer boundary, layout
   `P[i, j, xy]`.
@@ -1311,9 +1313,223 @@ versions work.
 
 ---
 
-## 9. Notation and array conventions
+## 9. Bodies with faces: non-periodic boundary conditions
 
-### 9.1 Index letters in variable names
+### 9.1 The body in a periodic cell
+
+The FFT needs a periodic cell. A body whose faces are not periodic is placed
+in one: the discretization surrounds it with a **void frame** (zero
+stiffness) on every face that is not periodic. The void separates the body
+from its periodic images, so these faces are free unless they are clamped.
+
+```python
+body = domain.Domain([1.0, 0.125], 'elasticity',
+                     boundaries={'left': 'clamped', 'bottom': 'free'},   # right, top: free
+                     void_thickness=0.0625)
+disc = domain.Discretization(body, nb_of_pixels_global=(64, 8),        # the pixels of the body
+                             element_type='bilinear_rectangle')
+s.s[..., disc.body_pixel_mask()] = 1.0                                   # material on the body only
+bc = disc.boundary_constraints()                                         # the clamp (u = 0)
+f = disc.boundary_forces({'right': [0.0, -1e-4]})                        # a traction
+M = preconditioners.CorrectedGreen(disc, C_ref, bc, formulation='small_strain')
+```
+
+| face kind | meaning |
+|---|---|
+| `'periodic'` | the body continues periodically (both faces of an axis, no frame) |
+| `'free'` | no constraint; a traction from `boundary_forces`, else traction free |
+| `'clamped'` | the value is prescribed on the face: all displacement components (or the temperature), zero unless set |
+| `'sliding'` | elasticity: the normal displacement is prescribed, the face slides in its plane (a symmetry plane) |
+
+A face that is not given is periodic, unless the opposite face is given: then
+it is free. Mixed periodicity, e.g. a layer periodic in $x$ on a clamped
+substrate, adds the frame in $y$ only.
+
+The frame has $\lceil t/h\rceil$ pixels (at least one) on both sides of every
+axis with faces of its own. Its thickness $t$ is physical: the smallest
+eigenvalue of the preconditioned system depends on the geometry and on $t$,
+not on $h$, if $t$ is fixed. `nb_of_pixels_global` counts the pixels of the
+body; `disc.nb_of_pixels_global` is then the whole grid, `disc.domain` the
+body, `disc.cell` the periodic cell, and the body starts at the pixel
+`disc.body_pixel_offset` (at the position `disc.body_origin`).
+
+### 9.2 Clamps and forces
+
+The prescribed dofs ($m$ of them, projection $P$ onto them, $Q = I - P$) are
+removed from the system; their values $u_D$ are lifted to the right-hand side
+(`constraints.NodalConstraints`):
+
+$$
+Q K Q\,u = Q f - Q K P u_D , \qquad u \leftarrow Q u + P u_D .
+$$
+
+`disc.boundary_constraints(prescribed={face: value})` fixes the nodes of every
+clamped (or sliding) face, on the **whole grid plane** of the face, through
+the void frame. The void has zero stiffness, so this does not change the
+problem, but the fixed dofs become full grid planes, which the corrected Green
+inverts by FFT (§9.3).
+
+`disc.boundary_forces({face: t})` gives the consistent nodal forces of a
+traction $t$ (force per area), $f_a = \int N_a\, t\, dA$ over the face:
+for a constant traction on the regular grid every pixel face on the face of
+the body passes $t$ times its area in equal parts to its corners, so the
+forces sum to $t$ times the area of the face (§9.4: tractions that vary,
+faces of adapted grids).
+
+### 9.3 The corrected Green preconditioner
+
+With a reference material $\mathbb C_{\rm ref}$, $K_{\rm ref} = K(\mathbb C_{\rm ref})$
+and the Green operator $G = K_{\rm ref}^{+}$ (applied by FFT, the zero
+frequency omitted: $G N = 0$ for the translations $N$). The **projected
+Green** $Q G Q$ is not the inverse of the constrained reference problem,
+$Q G Q \neq (Q K_{\rm ref} Q)^{-1}$; its largest eigenvalue grows like $1/h$
+for a clamped face, and so does the number of CG iterations.
+
+The **corrected Green** (`preconditioners.CorrectedGreen`) is that inverse,
+
+$$
+M = (Q K_{\rm ref} Q)^{-1} \quad\text{on the free dofs} .
+$$
+
+Applying it to a residual $r$ means solving
+$K_{\rm ref} z + P\lambda = r$, $P z = 0$ ($\lambda$: the reactions of the
+reference problem at the fixed dofs). The first equation is solvable if
+$N^T(r - \lambda) = 0$, and then $z = G(r - \lambda) - N\mu$; $P z = 0$ gives
+the small bordered system
+
+$$
+\begin{bmatrix} S & P N \\ N^T P & 0 \end{bmatrix}
+\begin{bmatrix} \lambda \\ \mu \end{bmatrix}
+=
+\begin{bmatrix} P G r \\ N^T r \end{bmatrix},
+\qquad S = P G P ,
+$$
+
+with the **capacitance matrix** $S$ of the fixed dofs ($m \times m$,
+symmetric positive definite). This is the capacitance-matrix method of fast
+Poisson solvers on irregular domains (Buzbee et al. 1971; Proskurowski &
+Widlund 1976), used as a preconditioner. One application costs two Green
+applications and one solve with $S$; the translations are eliminated once
+($W = S^{-1} P N$). Properties:
+
+* **exact for the reference**: $M\,Q K_{\rm ref} Q = I$ on the free dofs;
+* **eigenvalues at most 1**: if $\mathbb C \le \mathbb C_{\rm ref}$ at every
+  quadrature point (void included), $Q K Q \le Q K_{\rm ref} Q$, so
+  $\lambda_{\max}(M\,Q K Q) \le 1$, for any fixed set and any $h$;
+* the system and its solution do not change, only the preconditioner.
+
+**Solving with $S$.** $G$ is translation invariant, so if the fixed dofs are
+full grid planes normal to one axis (one clamped face, or parallel faces),
+$S$ is block-circulant along the planes: the FFT over the planes turns it
+into one small block per in-plane wave number (as many rows as planes times
+components), the response to a unit force at one node of every plane. The
+solve is exact, needs one Green application per plane and component for the
+setup, and is essentially free afterwards (`solver='planes'`). Planes of
+several directions (the faces of a box) cross at the edges and break the
+invariance; then an inner PCG solves with $S$, each family of parallel planes
+inverted by its FFT (block Jacobi, the crossing dofs in every family that
+contains them). Planes plus further fixed dofs $e$ (e.g. the nodes in contact
+with an obstacle, on top of a clamped face): block elimination, the plane block
+$p$ by its FFT solve and the further dofs by the Schur complement
+
+$$
+\big(S_{ee} - S_{ep} S_{pp}^{-1} S_{pe}\big)\,\lambda_e = g_e - S_{ep} S_{pp}^{-1} g_p ,
+\qquad \lambda_p = S_{pp}^{-1}\,(g_p - S_{pe}\lambda_e),
+$$
+
+assembled once (one Green application and one plane solve per further dof)
+and factorized. Arbitrary fixed dofs: $S$ assembled (one Green application per
+fixed dof) and factorized (`'dense'`, for few dofs), or an inner CG with $S$
+applied by one Green application per step (`'cg'`). An inner iteration must
+be accurate (default relative residual $10^{-8}$, or $10^{-6}$ with the FFT
+blocks): a loose inner solve makes the preconditioner change between outer
+iterations, and the outer CG breaks down.
+
+The fixed dofs are gathered on every MPI rank (a vector of length $m$), so the
+small algebra is the same on every rank while the Green applications stay
+distributed; on the GPU the Green applications run on the device.
+
+Examples (`examples/boundary_conditions/`): a 2D cantilever (clamped line,
+FFT along it, against Timoshenko's beam theory), a 3D box clamped on all faces
+(inner PCG), a layer periodic in $x$ on a clamped substrate. Each prints the
+iterations of the projected and the corrected Green under refinement.
+
+### 9.4 Faces of adapted grids
+
+The faces are given by node indices (`face_node_mask`, `body_pixel_mask`), so
+the clamps hold on every grid. Where the nodes of a face are is up to the grid
+(§8): they may move within the face (a grid graded along it) or out of it (a
+bent or tilted surface; the body then has the shape of the moved grid).
+
+**Forces** are integrals over the physical face. The nodes of a face cut it
+into cells, segments in 2D and bilinear quadrilaterals in 3D (the faces of the
+elements with one node per pixel), and every node $a$ gets
+
+$$
+f_a = \int_\Gamma N_a\, t\, dA ,
+$$
+
+with $N_a$ linear (bilinear) on each cell and 1 at node $a$, integrated with 2
+Gauss points per direction: exact for a traction that is linear along a
+straight face. The traction is a constant or a function of the physical
+position, e.g. a pressure $p(x)$ on the top face:
+
+```python
+f = disc.boundary_forces({'top': lambda x: [0 * x[0], -p(x[0])]})
+```
+
+`constraints.face_nodes(disc, face)` gives the physical positions of the nodes
+of a face on every MPI rank (for plots, contact zones, pressures).
+
+**Sliding faces** fix the displacement along their axis, which is the normal
+only if the face is a plane normal to the axis. On an adapted grid
+`boundary_constraints` checks that the nodes of every sliding face stay in one
+such plane. Clamped and free faces may be curved. The void frame has to stay a
+valid grid ($J > 0$), but its shape does not matter: where a face moves out of
+its plane, move the frame with it.
+
+**The corrected Green** inverts the clamped reference problem of the regular
+grid (§9.3). Like `Green` (§8.5) it does not see the grid: the clamp is still
+inverted exactly, and the number of iterations grows with the distortion of
+the grid as for a periodic cell.
+
+**Contact by Dirichlet conditions.** A frictionless contact with a rigid
+obstacle prescribes the normal displacement at the nodes in contact. These are
+prescribed dofs on top of the clamps:
+
+```python
+bc = disc.boundary_constraints(extra_mask=contact, extra_values=obstacle)    # clamps + contact dofs
+...                                                                          # CG with CorrectedGreen
+reaction = bc.reactions(K, u)                                                # P (K u - f): contact forces
+```
+
+The corrected Green keeps the FFT solve of the clamped planes and handles the
+contact dofs by the Schur complement above. An active set finds the contact
+zone: release the nodes with a tensile reaction, add the nodes that penetrate
+the obstacle, until nothing changes
+(`examples/boundary_conditions/example_2D_hertz_contact_graded_grid.py`: a
+rigid cylinder on a layer, against Hertz).
+
+**Direct solvers.** The nodes inside the void frame (`disc.void_node_mask()`)
+have no stiffness: CG does not mind, a factorization does.
+`boundary_constraints(fix_void_nodes=True)` fixes them too, and
+`bc.fixed_unknowns` gives the fixed dofs as indices into `field.s.ravel()`, the
+`fixed` unknowns of `solvers_nonlinear.trust_region_exact` (start point:
+`bc.impose_prescribed_values`); `examples/boundary_conditions/
+example_2D_buckling_elastica.py` (a clamped column buckles at Euler's load and
+follows the elastica).
+
+**Elements with several nodes per pixel** (biquadratic): with the vertices
+moved, their further nodes lie on the bilinear map of the pixel (§8.3), so a
+curved face is a polygon with a kink at every vertex. Given the positions of
+all nodes (`grid.regular_node_coordinates()` layout), the elements are
+isoparametric and their edges follow the curve; in a third-medium Hertz
+contact this is the difference between a peak pressure 5 % and 1 % above Hertz
+at 64 pixels. Forces on their faces are not implemented.
+
+## 10. Notation and array conventions
+
+### 10.1 Index letters in variable names
 
 Variable names carry their array layout as a suffix. For example,
 `u_inxyz` has `.s` shape `[i, n, x, y, z]`.
@@ -1330,7 +1546,7 @@ Variable names carry their array layout as a suffix. For example,
 | `i, j, k` **after** `n` in stencils (`_dqnijk`) | pixel offsets 0/1 per direction | 2 each |
 | `1` | a size-1 axis (scalar) | 1 |
 
-### 9.2 Field shapes (`.s` view)
+### 10.2 Field shapes (`.s` view)
 
 | field | shape | factory |
 |---|---|---|
@@ -1344,7 +1560,7 @@ Variable names carry their array layout as a suffix. For example,
 | Jacobi scaling $D^{-1/2}$ | `[f, n, x, y(, z)]` | `get_preconditioner_Jacobi_mugrid` |
 | gradient stencil `B_grad_at_pixel_dqnijk` | `[d, q, n, 2, 2(, 2)]` | element data |
 
-### 9.3 Glossary
+### 10.3 Glossary
 
 | term | meaning |
 |---|---|

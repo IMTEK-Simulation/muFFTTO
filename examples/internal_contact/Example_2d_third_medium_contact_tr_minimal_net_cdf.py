@@ -83,7 +83,7 @@ if 'precond' not in inspect.signature(tr_newton_bounded).parameters:
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
-from muFFTTO import domain, tensor_operations
+from muFFTTO import domain, preconditioners, tensor_operations
 from muFFTTO import solvers_nonlinear
 from muFFTTO import microstructure_library
 from muFFTTO import material_models
@@ -346,20 +346,13 @@ def operator_for_preconditioner(input_field_inxyz, output_field_inxyz):
     add_regularization(input_field_inxyz, output_field_inxyz)
 
 
-preconditioner = discretization.get_preconditioner_Green_mugrid(
-    reference_material_data_ijkl=ref_mat,
-    operator=operator_for_preconditioner,
-)
+preconditioner = preconditioners.Green(discretization, operator=operator_for_preconditioner)
 
 
 def precond(v):
     """Return M^-1 v."""
     r_field.s[...] = xp.asarray(v)
-    discretization.fft.communicate_ghosts(r_field)
-    discretization.apply_preconditioner_mugrid(
-        preconditioner_Fourier_fnfnqks=preconditioner,
-        input_nodal_field_fnxyz=r_field,
-        output_nodal_field_fnxyz=Pv_field)
+    preconditioner.apply(r_field, Pv_field)
     return field_to_optimizer(Pv_field)
 
 
