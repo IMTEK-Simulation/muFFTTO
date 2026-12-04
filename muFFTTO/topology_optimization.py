@@ -911,7 +911,6 @@ def partial_derivative_of_gradient_of_phase_field_potential(discretization,
                                                              apply_weights=True)
 
     # phase_field_gradient = discretization.apply_gradient_operator(phase_field_1nxyz)
-    # phase_field_gradient = discretization.apply_quadrature_weights_on_gradient_field(phase_field_gradient)
     # Dt_D_rho = discretization.apply_gradient_transposed_operator(phase_field_gradient)
     output_1nxyz.s[...] *= 2
 

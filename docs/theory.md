@@ -717,8 +717,9 @@ solve. Related helpers:
 
 * `get_stress_field_mugrid` and `get_flux_field_mugrid` return the local
   fields $\sigma(x_q)$.
-* `integrate_over_cell_mugrid(stress_field)` gives $\sum w_q\sigma$ without
-  dividing by $\lvert Y\rvert$. Note that it scales its argument in place.
+* `integrate_over_cell(stress_field)` gives $\sum w_q\sigma$ without
+  dividing by $\lvert Y\rvert$ (a field or an array; the argument is not
+  changed).
 * `get_homogenized_stress_mugrid_explicit_stress(constitutive, ...)` handles
   nonlinear constitutive callables.
 
@@ -1053,7 +1054,7 @@ The three changes of §8.2 live in `muFFTTO/domain.py` and nowhere else:
 |---|---|
 | `apply_gradient_operator_mugrid` (and the symmetrized one) | $B u \to (B u)\,F^{-1}$ (`grid.apply_F_inv`) |
 | `apply_gradient_transposed_operator_mugrid` | $\sigma \to J\,\sigma\,F^{-T}$ before $B^T W$ (`grid.apply_F_inv_transposed`, $\times J$ with the weights) |
-| `apply_N_transposed_operator_mugrid`, quadrature weights, `apply_quadrature_weights*`, `integrate_over_cell*` | $W \to W J$ |
+| `apply_N_transposed_operator_mugrid`, quadrature weights, `apply_quadrature_weights_on_gradient_field_mugrid`, `integrate_over_cell` | $W \to W J$ |
 | `get_nodal_points_coordinates`, `get_quad_points_coordinates` | $X \to x = X + d$ (the local pixels of every MPI rank) |
 
 Everything built from them (system matrix, right-hand side, stresses,

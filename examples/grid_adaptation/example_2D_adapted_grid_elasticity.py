@@ -75,7 +75,7 @@ def inclusion_area(discretization, phase):
     """Physical area of the inclusion pixels: the integral of their indicator (weights w_q J on the adapted grid)."""
     indicator = discretization.get_quad_field_scalar(name='inclusion_indicator')
     indicator.s[...] = (phase == 0)[np.newaxis, np.newaxis, np.newaxis]
-    return discretization.integrate_over_cell_mugrid(indicator)[0, 0]
+    return discretization.integrate_over_cell(indicator)[0, 0]
 
 
 def pixel_centre_phase(discretization):

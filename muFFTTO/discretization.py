@@ -1373,99 +1373,6 @@ class Discretization:
         output_flux_field_ijqxyz.s[...] = np.einsum('ij...,uj...->ui...', material_data_field_ijqxyz.s,
                                                     output_flux_field_ijqxyz.s)
 
-    def apply_quadrature_weights(self, material_data):
-        """
-        Wrapper for apply_quadrature_weights_conductivity and apply_quadrature_weights_elasticity
-
-        Parameters
-        ----------
-        material_data : numpy ndarray of discretized  material data tangent field
-            - conductivity shape  [i,j,q,x,y,z] and i,j  = 0,...,d-1.
-            - elasticity shape   [i,j,k,l,q,x,y,z] and i,j,k,l = 0,...,d-1.
-        Returns
-        -------
-        weighted_material_data : the same shape as input material_data
-        """
-        if self.cell.problem_type == 'conductivity':
-            return self.apply_quadrature_weights_conductivity(material_data_ijqxyz=material_data)
-        elif self.cell.problem_type == 'elasticity':
-            return self.apply_quadrature_weights_elasticity(material_data_ijklqxyz=material_data)
-        else:
-            raise ValueError(
-                'Unrecognised problem_type type {}. Choose from ' \
-                ' : conductivity, elasticity '.format(self.cell.problem_type))
-
-    def apply_quadrature_weights_conductivity(self, material_data_ijqxyz):
-        """
-        Function that applies quadrature weights to material tangent
-
-        Parameters
-        ----------
-        material_data_ijqxyz: numpy ndarray of discretized  material data tangent field
-            - conductivity shape  [i,j,q,x,y,z] and i,j  = 0,...,d-1.
-            - q is a quadrature point index
-        Returns
-        -------
-        weighted_material_data_ijqxyz: ndarray
-            ``w_q * A_ij(x_q)`` (on an adapted grid ``w_q J A_ij``), a new
-            numpy array. Note: uses ``.sg``, i.e. the returned array
-            *includes* the ghost layers (unlike the elasticity variant, which
-            uses ``.s``). Input must be a muGrid field.
-        """
-        weighted_material_data_ijqxyz = np.einsum('ijq...,q->ijq...', material_data_ijqxyz.sg, self.quadrature_weights)
-        if self.grid.is_adapted:
-            # adapted grid: the physical weights W_x = W J, with the ghost layers of J (as the result)
-            self.fft.communicate_ghosts(self.grid.J)
-            weighted_material_data_ijqxyz = weighted_material_data_ijqxyz * self.grid.J.sg
-        return weighted_material_data_ijqxyz
-
-    def apply_quadrature_weights_elasticity(self, material_data_ijklqxyz):
-        """
-        Function that applies quadrature weights to material tangent
-
-        Parameters
-        ----------
-        material_data_field_ijklqxyz: numpy ndarray of discretized  material data tangent field [i,j,k,l,q,x,y,z]
-            - elasticity shape   [i,j,k,l,q,x,y,z] and i,j,k,l = 0,...,d-1.
-            - q is a quadrature point index
-        Returns
-        -------
-        weighted_material_data_ijklqxyz: ndarray
-            ``w_q * C_ijkl(x_q)`` as a new numpy array (input not modified).
-            Accepts ndarray or muGrid field (then ``.s`` without ghosts).
-        """
-        if isinstance(material_data_ijklqxyz, np.ndarray):
-            weighted_material_data_ijklqxyz = np.einsum('ijklq...,q->ijklq...', material_data_ijklqxyz,
-                                                        self.quadrature_weights)
-        else:
-            weighted_material_data_ijklqxyz = np.einsum('ijklq...,q->ijklq...', material_data_ijklqxyz.s,
-                                                        self.quadrature_weights)
-        if self.grid.is_adapted:
-            # adapted grid: the physical weights W_x = W J
-            weighted_material_data_ijklqxyz = weighted_material_data_ijklqxyz * self.grid.J.s
-
-        return weighted_material_data_ijklqxyz
-
-    def apply_quadrature_weights_on_gradient_field(self, grad_field):
-        """Multiply a gradient-shaped numpy array by the quadrature weights.
-
-        Parameters
-        ----------
-        grad_field : ndarray [i, j, q, x, y, z]
-
-        Returns
-        -------
-        ndarray [i, j, q, x, y, z]
-            New array ``w_q * grad_field[i, j, q, ...]``.
-        """
-        # apply quadrature weights without material data
-        grad_field = np.einsum('ijq...,q->ijq...', grad_field, self.quadrature_weights)
-        if self.grid.is_adapted:
-            # adapted grid: the physical weights W_x = W J
-            grad_field = grad_field * self.grid.J.s
-
-        return grad_field
-
     def apply_quadrature_weights_on_gradient_field_mugrid(self, grad_field):
         """Multiply a gradient-shaped muGrid field by the quadrature weights, in place.
 
@@ -2201,48 +2108,27 @@ class Discretization:
                                                        div_u_fnxyz=output_field_inxyz,
                                                        apply_weights=True)
 
-    def integrate_over_cell(self, stress_field):
-        """Integrate a gradient-shaped numpy array over the (global) cell.
+    def integrate_over_cell(self, field):
+        """Integral of a quadrature field over the cell, ``sum_{q, pixels} w_q f_ij(x_q)``.
 
         Parameters
         ----------
-        stress_field : ndarray [i, j, q, x, y, z]
+        field : muGrid Field or array [i, j, q, x, y(, z)]
+            Not changed.
 
         Returns
         -------
         ndarray [i, j]
-            ``sum_{q, pixels} w_q sigma_ij`` reduced over all MPI ranks
-            (not divided by the cell volume).
+            The integral over the whole cell (all MPI ranks; not divided by the cell volume), the same on every rank.
+            On an adapted grid (:mod:`muFFTTO.grids`) with the physical weights ``w_q J``.
         """
-        # compute integral of stress field over the domain: int sigma d Omega = sum x_q *w_q
-
-        xp = tensor_operations.get_array_module(stress_field)
-        stress_field = xp.einsum('ijq...,q->ijq...', stress_field, xp.asarray(self.quadrature_weights))
+        values = field.s if isinstance(field, Field) else field
+        xp = tensor_operations.get_array_module(values)
+        weighted = xp.einsum('ijq...,q->ijq...', values, xp.asarray(self.quadrature_weights))
         if self.grid.is_adapted:
             # adapted grid: the physical weights W_x = W J
-            stress_field = stress_field * self.grid.J.s
-        return self.sum_over_quad_points_and_pixels(stress_field)
-
-    def integrate_over_cell_mugrid(self, stress_field):
-        """Integrate a gradient-shaped muGrid field over the (global) cell.
-
-        Parameters
-        ----------
-        stress_field : muGrid Field [i, j, q, x, y, z]
-            **Modified in place**: multiplied by the quadrature weights.
-
-        Returns
-        -------
-        ndarray [i, j]
-            ``sum_{q, pixels} w_q sigma_ij`` reduced over all MPI ranks
-            (not divided by the cell volume).
-        """
-        # compute integral of stress field over the domain: int sigma d Omega = sum x_q *w_q
-
-        self.apply_quadrature_weights_on_gradient_field_mugrid(grad_field=stress_field)
-        integral = self.sum_over_quad_points_and_pixels(stress_field.s)
-
-        return integral
+            weighted = weighted * self.grid.J.s
+        return self.sum_over_quad_points_and_pixels(weighted)
 
     # ------------------------------------------------------------------ fields
     # Every field comes from the field collection of the discretization, by name: asking again for an existing name

@@ -205,9 +205,9 @@ def test_physical_weights_integrate_the_cell(element, nb_pixels):
     disc = make_mapped('conductivity', element, nb_pixels, smooth_map(SIZES[:dim], seed=3))
     ones = disc.get_gradient_size_field(name='ones')
     ones.s[...] = 1.0
-    volume = disc.integrate_over_cell_mugrid(ones)
+    volume = disc.integrate_over_cell(ones)
     assert volume[0, 0] == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
-    # the numpy variant and the N^T W route (sum of the nodal values of N^T W 1) agree
+    # an array instead of the field, and the N^T W route (sum of the nodal values of N^T W 1) agree
     assert disc.integrate_over_cell(np.ones(ones.s.shape))[0, 0] == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
     f = disc.get_quad_field_scalar(name='f')
     f.s[...] = 1.0
@@ -300,7 +300,7 @@ def test_explicit_stress_operators_and_stress_field(element, nb_pixels):
     np.testing.assert_allclose(stress_explicit, stress, rtol=1e-13, atol=1e-13 * np.max(np.abs(stress)))
     stress_field = disc.get_gradient_size_field(name='stress_field')
     disc.get_stress_field_mugrid(C, u, E, stress_field, formulation='small_strain')
-    integral = disc.integrate_over_cell_mugrid(stress_field) / np.prod(SIZES[:dim])
+    integral = disc.integrate_over_cell(stress_field) / np.prod(SIZES[:dim])
     np.testing.assert_allclose(integral, stress, rtol=1e-13, atol=1e-13 * np.max(np.abs(stress)))
 
 
@@ -431,7 +431,7 @@ def test_interface_fitted_grid_end_to_end(method):
     C.s[...] = np.eye(2)[:, :, None, None, None] * a[None, None, None]
     area = disc.get_quad_field_scalar(name='area')                         # physical area of the phase-1 pixels
     area.s[...] = (phase == 1)[None, None, None]
-    fraction = disc.integrate_over_cell_mugrid(area)[0, 0] / np.prod(SIZES[:2])
+    fraction = disc.integrate_over_cell(area)[0, 0] / np.prod(SIZES[:2])
     assert 0.0 < fraction < 1.0
     A_eff = effective_tangent(disc, C, np.eye(2), None)[0, :, 0, :]
     np.testing.assert_allclose(A_eff, A_eff.T, atol=1e-8)
@@ -474,7 +474,7 @@ def test_finite_strain_patch_test(element):
     F = np.eye(2) + H_FINITE
     F_field = results['total_strain_field'].s
     np.testing.assert_allclose(F_field, np.broadcast_to(F[:, :, None, None, None], F_field.shape), rtol=0, atol=1e-14)
-    P_mean = disc.integrate_over_cell_mugrid(results['stress_field']) / np.prod(SIZES[:2])
+    P_mean = disc.integrate_over_cell(results['stress_field']) / np.prod(SIZES[:2])
     np.testing.assert_allclose(P_mean, neo_hookean_stress(F, 2.0, 1.0), rtol=0, atol=1e-14)
 
 
@@ -584,17 +584,6 @@ def test_quadrature_points_lie_on_the_map(element, nb_pixels):
             xi, eta = disc.quad_points_coord[:, q] / (L / nb_pixels)
             expected = (1 - xi) * (1 - eta) * x00 + xi * (1 - eta) * x10 + (1 - xi) * eta * x01 + xi * eta * x11
         np.testing.assert_allclose(xq[:, q], expected, rtol=0, atol=1e-14)
-
-
-def test_conductivity_quadrature_weights_are_physical():
-    """apply_quadrature_weights of conductivity (an array with the ghost layers): the weights w_q J."""
-    disc = make_mapped('conductivity', 'bilinear_rectangle', (8, 6), smooth_map(SIZES[:2]))
-    A = disc.get_material_data_size_field_mugrid(name='A')
-    A.sg[...] = 0.0                                  # zero ghost layers: the sum of the result is the integral
-    A.s[...] = np.eye(2)[:, :, None, None, None]
-    weighted = disc.apply_quadrature_weights(A)
-    np.testing.assert_allclose(weighted[0, 0].sum(), np.prod(SIZES[:2]), rtol=1e-13)    # sum w_q J = |Y|
-    np.testing.assert_array_equal(weighted[0, 1], 0.0)
 
 
 def test_plot_coordinates_are_the_moved_nodes():
@@ -1424,7 +1413,7 @@ def compute_reference_values():
     # the first moment of the cell, int x dx = sum w_q J x_q, from the quadrature points of every rank
     moment = disc.get_custom_size_quad_field('moment', (2, 1))
     moment.s[:, 0] = disc.get_quad_points_coordinates().s
-    first_moment = disc.integrate_over_cell_mugrid(moment)
+    first_moment = disc.integrate_over_cell(moment)
 
     from muFFTTO import multigrid
     disc, material = fitted_grid('elasticity')
@@ -1476,7 +1465,7 @@ def compute_reference_values():
     laplacian_adjoint = disc.communicator.sum(np.float64(np.sum(u.s * L_tau.s)))      # u . L^T W tau
     disc.apply_laplacian_operator_mugrid(u, L)
     L.s[...] = L.s ** 2
-    laplacian_energy = disc.integrate_over_cell_mugrid(L)                             # int |Delta u|^2 dx
+    laplacian_energy = disc.integrate_over_cell(L)                             # int |Delta u|^2 dx
 
     # two-sided bounds on a curved grid (their projection is a CG with global dot products)
     from muFFTTO.error_bounds import TwoSidedBounds2D
