@@ -295,7 +295,7 @@ class Multigrid:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         The fine grid (elasticity; ``linear_triangles`` or ``bilinear_rectangle`` in 2D, ``trilinear_hexahedron`` /
         ``_1Q`` / ``_1Q_hg`` in 3D), a regular or an adapted grid (see the module docstring). The multigrid
         allocates its fine-level fields in its field collection and shares its scratch fields.

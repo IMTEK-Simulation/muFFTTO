@@ -46,7 +46,6 @@ import muGrid
 import numpy as np
 from abc import ABC, abstractmethod
 
-from .domain import Discretization
 from .material_data import ScaledMaterial  # noqa: F401  (material data C(x) = sum_k s_k(x) C_k)
 from .tensor_operations import *
 
@@ -82,7 +81,7 @@ class MaterialModelElasticity(ABC):
         """
         Parameters
         ----------
-        discretization : muFFTTO.domain.Discretization
+        discretization : muFFTTO.discretization.Discretization
             Discretization providing field allocation; not stored by the base
             class (subclasses store it themselves).
         name : str, optional
@@ -157,7 +156,7 @@ class LinearElastic(MaterialModelElasticity):
         """
         Parameters
         ----------
-        discretization : muFFTTO.domain.Discretization
+        discretization : muFFTTO.discretization.Discretization
             Used to allocate temporary quadrature fields.
         lam_1qxyz : muGrid scalar field [1, 1, q, x, y, z]
             First Lamé parameter λ at each quadrature point (stored by reference).
@@ -260,7 +259,7 @@ class NeoHookean(MaterialModelElasticity):
         """
         Parameters
         ----------
-        discretization : muFFTTO.domain.Discretization
+        discretization : muFFTTO.discretization.Discretization
             Used to allocate temporary quadrature fields.
         lam_1qxyz : muGrid scalar field [1, 1, q, x, y, z]
             Lamé parameter λ per quadrature point.
@@ -429,7 +428,7 @@ class DecoupledNeoHookean(MaterialModelElasticity):
         """
         Parameters
         ----------
-        discretization : muFFTTO.domain.Discretization
+        discretization : muFFTTO.discretization.Discretization
             Used to allocate temporary quadrature fields.
         K_1qxyz : muGrid scalar field [1, 1, q, x, y, z]
             Bulk modulus K per quadrature point.

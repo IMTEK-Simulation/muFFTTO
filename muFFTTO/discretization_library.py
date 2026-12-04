@@ -178,7 +178,7 @@ def get_shape_function_gradient_matrix(domain, element_type):
 
     Parameters
     ----------
-    domain : object (typically ``muFFTTO.domain.Discretization``)
+    domain : object (typically ``muFFTTO.discretization.Discretization``)
         Must provide ``pixel_size`` (array-like, shape (dim,)), the physical size
         of one pixel/voxel.
     element_type : str

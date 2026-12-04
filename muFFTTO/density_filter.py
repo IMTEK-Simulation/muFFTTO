@@ -184,7 +184,7 @@ class HelmholtzFilter:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization with one node per pixel (the design lives on the nodes).
     radius : float
         Filter radius ``R`` (length units of the cell); ``r = R / (2 sqrt 3)``. ``radius = 0`` is the identity.
@@ -295,7 +295,7 @@ class FilterAndProjection:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization with one node per pixel.
     radius : float
         Filter radius ``R`` (length units); see :class:`HelmholtzFilter`. 0 switches the filter off.
@@ -352,7 +352,7 @@ class RobustFilterAndProjection:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization with one node per pixel.
     radius : float
         Filter radius ``R`` (length units); see :class:`HelmholtzFilter`.

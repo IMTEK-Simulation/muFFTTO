@@ -8,7 +8,7 @@ discretization) and has the method ``apply(r, z)``:
   ``C_ref``: block-diagonal in Fourier space. One node per pixel: muGrid's ``BlockFourierPreconditioner``, assembled
   from the impulse response of muFFTTO's ``K_ref`` (works for every element and formulation). Several nodes per pixel
   (e.g. biquadratic) or a regular ``K_ref`` (``invert_zero_mode``): muFFTTO's block inverse
-  (:meth:`muFFTTO.domain.Discretization.get_preconditioner_Green_mugrid`).
+  (:meth:`muFFTTO.discretization.Discretization.get_preconditioner_Green_mugrid`).
 * :class:`Jacobi` -- ``D^-1``, ``D = diag(K)`` (void entries, ``D = 0``, count as 1).
 * :class:`GreenJacobi` -- ``D^-1/2 G D^-1/2`` (muGrid's ``GreenJacobiPreconditioner``); the usual reference is
   ``2 mu I_sym`` (:func:`isotropic_identity`): the Jacobi diagonal carries the local magnitude.
@@ -36,7 +36,7 @@ fields.
 import numpy as np
 from muGrid import Preconditioners as mugrid_preconditioners
 
-from . import domain, tensor_operations
+from . import tensor_operations
 from .material_data import ScaledMaterial
 
 
@@ -46,7 +46,7 @@ class Green(mugrid_preconditioners.Preconditioner):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
     reference_material : ndarray
         Homogeneous reference tangent, ``[d, d, d, d]`` (elasticity) or ``[d, d]`` (conductivity).
     formulation : str, optional
@@ -138,7 +138,7 @@ class GreenJacobi(mugrid_preconditioners.Preconditioner):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
     reference_material : ndarray
         Reference of the Green operator, usually ``2 mu I_sym`` (:func:`isotropic_identity`) or the identity
         (conductivity): the Jacobi diagonal carries the local magnitude.
@@ -183,7 +183,7 @@ class Dual(mugrid_preconditioners.Preconditioner):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
     reference_material : ndarray
         ``C_ref``.
     material : muGrid field or ScaledMaterial
@@ -259,7 +259,7 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
     of the ``m`` fixed dofs. One application costs two Green applications and one solve with ``S``:
 
     * ``'planes'``: the fixed dofs are full grid planes (the clamped faces of a :class:`muFFTTO.domain.Domain`,
-      :meth:`muFFTTO.domain.Discretization.boundary_constraints`). Parallel planes: ``S`` is block-circulant along
+      :meth:`muFFTTO.discretization.Discretization.boundary_constraints`). Parallel planes: ``S`` is block-circulant along
       them and is inverted exactly by an FFT over the planes (setup: one Green application per plane and component).
       Planes of several directions (the faces of a box): inner PCG, each family of parallel planes inverted by its
       FFT (block Jacobi; dofs at the crossings belong to every family that contains them). Further fixed dofs
@@ -276,7 +276,7 @@ class CorrectedGreen(mugrid_preconditioners.Preconditioner):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
     reference_material : ndarray
         Homogeneous reference tangent (as for :class:`Green`); ``C <= C_ref`` gives eigenvalues at most 1.
     constraints : muFFTTO.constraints.NodalConstraints

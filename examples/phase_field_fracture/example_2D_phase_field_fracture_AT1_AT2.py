@@ -15,7 +15,7 @@ AT2: diffusion Gc l, reaction Gc / l, offset 0. AT1: diffusion 3/4 Gc l, reactio
 threshold psi_c = 3 Gc / (16 l) in H keeps the damage system SPD, d is clipped to [0, 1] after each solve.
 
 The elastic material is C(x) = g(d) s(x) C_0 (s = 1 in the matrix, a small contrast in the pore), a
-:class:`muFFTTO.domain.ScaledMaterial`, so the dual preconditioner G K(C_0 / (g s)) G needs no stored tangent. All
+:class:`muFFTTO.material_data.ScaledMaterial`, so the dual preconditioner G K(C_0 / (g s)) G needs no stored tangent. All
 linear solves stop on the energy-error estimate (relative tolerance 1e-6, adaptive delay with minimum 10).
 
 Run (environment variables, defaults in brackets):
@@ -28,7 +28,8 @@ import time
 
 import numpy as np
 
-from muFFTTO import domain, material_models, microstructure_library, phase_field_fracture, preconditioners, solvers
+from muFFTTO import domain, material_data, material_models, microstructure_library, phase_field_fracture, \
+    preconditioners, solvers
 
 # ----------------------------------------------------------------------------------------------------------------
 # Parameters
@@ -71,7 +72,7 @@ phase = microstructure_library.get_geometry(nb_voxels=disc_u.nb_of_pixels, micro
                                             coordinates=disc_u.fft.coords)          # 1 matrix, 0 pore
 stiffness = np.where(phase > 0, 1.0, pore_contrast)                                # s(x) per pixel
 scale = disc_u.get_quad_field_scalar(name='material_scale')                        # g(d) s(x) at quad points
-material = domain.ScaledMaterial([(scale, C_0)])
+material = material_data.ScaledMaterial([(scale, C_0)])
 
 density = phase_field_fracture.CrackDensity(model, Gc, length_scale)
 

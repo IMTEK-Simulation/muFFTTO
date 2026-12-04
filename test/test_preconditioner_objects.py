@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from muFFTTO import domain, material_models, preconditioners, solvers
+from muFFTTO import domain, material_data, material_models, preconditioners, solvers
 
 
 def make(element, problem, nb_pixels):
@@ -32,7 +32,7 @@ def scaled_two_phase(d, C_ref, contrast=1e-3, name='scale'):
     scale.s[...] = 1.0
     box = tuple(slice(n // 4, 3 * n // 4) for n in d.nb_of_pixels)
     scale.s[(0, 0, slice(None)) + box] = contrast
-    return scale, domain.ScaledMaterial([(scale, C_ref)])
+    return scale, material_data.ScaledMaterial([(scale, C_ref)])
 
 
 CASES = [('linear_triangles', 'elasticity', (12, 10)), ('linear_triangles', 'conductivity', (12, 10)),
@@ -131,7 +131,7 @@ def test_dual_is_G_Kdual_G_and_solves_like_green():
     z, t1, t2 = (d.get_unknown_size_field(name=n) for n in ('z', 't1', 't2'))
     dual(r, z)
     green(r, t1)
-    d.apply_system_matrix_mugrid(material_data_field=domain.ScaledMaterial([(1.0 / scale.s[0, 0], C_ref)]),
+    d.apply_system_matrix_mugrid(material_data_field=material_data.ScaledMaterial([(1.0 / scale.s[0, 0], C_ref)]),
                                  input_field_inxyz=t1, output_field_inxyz=t2, formulation=formulation)
     green(t2, t1)
     np.testing.assert_allclose(z.s, t1.s, atol=1e-12 * np.abs(z.s).max())

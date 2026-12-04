@@ -8,7 +8,7 @@ import warnings
 import numpy as np
 import pytest
 
-from muFFTTO import domain
+from muFFTTO import discretization, domain
 from muFFTTO import material_models
 from muFFTTO import microstructure_library
 from muFFTTO import solvers
@@ -119,7 +119,7 @@ def test_integrate_field_sums_all_spatial_axes_in_3d():
     rng = np.random.default_rng(1)
     field = rng.random((3, 3, 2, 4, 5, 6))  # [i, j, q, x, y, z]
     weights = np.array([0.25, 0.75])
-    result = domain.integrate_field(field, weights)
+    result = discretization.integrate_field(field, weights)
     assert result.shape == (3, 3)
     np.testing.assert_allclose(result, np.einsum('ijqxyz,q->ij', field, weights))
 

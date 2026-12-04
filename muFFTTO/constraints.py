@@ -75,7 +75,7 @@ class NodalConstraints:
         """
         Parameters
         ----------
-        discretization : muFFTTO.domain.Discretization
+        discretization : muFFTTO.discretization.Discretization
         constrained_dofs_global : array_like of int, shape (nb_dofs, 2 + dim)
             One row per constrained dof: (component f, nodal point n, global pixel index x, y[, z]),
             i.e. a global index into a field of shape [f, n, x, y, z]. Every MPI rank passes all
@@ -103,7 +103,7 @@ class NodalConstraints:
 
         Parameters
         ----------
-        discretization : muFFTTO.domain.Discretization
+        discretization : muFFTTO.discretization.Discretization
         constrained_mask : muGrid field or array_like (numpy or cupy), broadcastable to [f, n, x, y, z]
             Nonzero (True) on constrained dofs of the local subdomain (``field.s`` layout), e.g. a
             displacement-sized field with 1 on constrained and 0 on free dofs. A mask of shape
@@ -341,7 +341,7 @@ def face_node_mask(discretization, face, through_void=False):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         On a :class:`muFFTTO.domain.Domain` whose ``face`` is not periodic.
     face : str
         ``'left'``, ``'right'``, ``'bottom'``, ``'top'``, ``'back'`` or ``'front'``.
@@ -394,7 +394,7 @@ def boundary_constraints(discretization, prescribed=None, extra_mask=None, extra
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         On a :class:`muFFTTO.domain.Domain` with at least one clamped or sliding face.
     prescribed : dict, optional
         ``face: value``. Clamped face: the displacement vector of the face (or the temperature), sliding face: its
@@ -463,7 +463,7 @@ def boundary_forces(discretization, tractions, name='boundary_forces'):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         On a :class:`muFFTTO.domain.Domain`.
     tractions : dict
         ``face: t`` on free or sliding faces; ``t`` the force per area (conductivity: the flux into the body), either

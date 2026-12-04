@@ -67,7 +67,7 @@ class TwoSidedBounds2D:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         2D scalar discretization with linear triangles.
     material_data : muGrid field
         Conductivity per quadrature point, ``.s`` of shape (2, 2, q, x, y) (as for apply_system_matrix_mugrid).
