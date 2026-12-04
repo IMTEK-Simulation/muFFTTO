@@ -24,7 +24,10 @@ and SPD, solved by :func:`muFFTTO.solvers.conjugate_gradients`. The elastic prob
 same grid as the displacement; quadrature-point arrays are ``[q, x, y(, z)]``.
 
 ``examples/phase_field_fracture/example_2D_phase_field_fracture_AT1_AT2.py`` is the staggered scheme with these
-pieces.
+pieces. A body with faces (:class:`muFFTTO.domain.Domain`, a void frame) or a notch: the damage equation holds in the
+material only, ``solid_q`` of :meth:`CrackDensity.apply_operator` and :meth:`CrackDensity.rhs`;
+``example_2D_phase_field_fracture_notched_plate.py`` (a plate pulled by its grips, the elastic problem preconditioned
+by :class:`muFFTTO.preconditioners.CorrectedGreen`).
 """
 import numpy as np
 
@@ -84,16 +87,19 @@ class CrackDensity:
             self.rhs_offset, self.threshold = 0.375 * Gc / l, 0.1875 * Gc / l
             self.preconditioner_reaction = 2.0 * self.threshold
 
-    def apply_operator(self, discretization, d, out, reaction_q, work_gradient, work_quad, work_nodal):
-        """``out = [diffusion B^T W B + N^T W c N] d`` with the reaction ``c`` at the quadrature points
+    def apply_operator(self, discretization, d, out, reaction_q, work_gradient, work_quad, work_nodal, solid_q=1.0):
+        """``out = [diffusion B^T W s B + N^T W s c N] d`` with the reaction ``c`` at the quadrature points
         (``reaction_q``, ``[q, x, y(, z)]`` or a scalar). The three work fields: gradient size, scalar quadrature
-        field, unknown size."""
+        field, unknown size. ``solid_q`` (``[q, x, y(, z)]`` or a scalar, default 1): 1 in the material, 0 in a void
+        (the frame of a body with faces, a notch). The damage equation holds in the material only, with the natural
+        boundary condition on its faces. The nodes that touch no material get no equation (zero rows, as the
+        displacement in the void): their values are arbitrary and do not enter the material."""
         discretization.apply_gradient_operator_mugrid(u_inxyz=d, grad_u_ijqxyz=work_gradient)
-        work_gradient.s[...] *= self.diffusion
+        work_gradient.s[...] *= self.diffusion * solid_q
         discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=work_gradient,
                                                                  div_u_fnxyz=out, apply_weights=True)
         discretization.apply_N_operator_mugrid(d, work_quad)
-        work_quad.s[...] *= reaction_q
+        work_quad.s[...] *= reaction_q * solid_q
         discretization.apply_N_transposed_operator_mugrid(quad_field_ijqxyz=work_quad, nodal_field_inxyz=work_nodal,
                                                           apply_weights=True)
         out.s[...] += work_nodal.s
@@ -102,9 +108,9 @@ class CrackDensity:
         """Reaction coefficient of the damage operator at the quadrature points: ``reaction + 2 H``."""
         return self.reaction + 2.0 * history_q
 
-    def rhs(self, discretization, history_q, out, work_quad):
-        """``out = N^T W (2 H - rhs_offset)``."""
-        work_quad.s[...] = 2.0 * history_q - self.rhs_offset
+    def rhs(self, discretization, history_q, out, work_quad, solid_q=1.0):
+        """``out = N^T W s (2 H - rhs_offset)`` (``solid_q`` as in :meth:`apply_operator`)."""
+        work_quad.s[...] = (2.0 * history_q - self.rhs_offset) * solid_q
         discretization.apply_N_transposed_operator_mugrid(quad_field_ijqxyz=work_quad, nodal_field_inxyz=out,
                                                           apply_weights=True)
 

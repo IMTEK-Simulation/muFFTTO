@@ -11,6 +11,7 @@ to a single example are listed at the end of that example's walkthrough page in
 
 | Where | What was wrong |
 |-------|----------------|
+| `examples/internal_contact/Example_2d_third_medium_contact_tr_minimal.py` | From the shear $H_{10} = -0.44$ on (32 x 32 pixels) the start of an increment inverted an element of the squeezed third medium; the energy returned $10^{30}$ with a zero gradient, so the trust region reported convergence at once, and all later increments printed `nan` stresses. Replaced by `example_2D_third_medium_contact_mean_strain.py` (and its Dirichlet companion): an increment whose start inverts an element, or that does not converge, is halved, and the loading ends at $H_{10} = -0.4$, where every increment converges (2026-12-04). |
 | `domain.py` `Discretization.get_flux_field_mugrid` | The einsum `'ij...,uj...->uj...'` computed $(\sum_i A_{ij})\,g_j$ instead of $A_{ij} g_j$, which is wrong for non-diagonal conductivity. It now uses `->ui...`, matching `apply_material_data_conductivity_mugrid`. |
 | `domain.py` (16 places), `microstructure_library.get_geometry` | `raise ("...")` raised a string, so Python gave a generic `TypeError` and the message was lost. These now raise `TypeError("...")` / `NotImplementedError("...")` with the message. |
 | `domain.py` `integrate_field`, `integrate_flux_field` | Both einsums were invalid in NumPy, so the functions always failed. They now sum over all quadrature and pixel axes. |
@@ -59,8 +60,8 @@ Not removed yet.
 
 - `domain.py`: the default `communicator=` argument is evaluated at import time.
 - The raw stencils `disc.gradient_op`, `disc.laplacian` and `disc.hessian_op` act on the regular grid, also when
-  the grid is adapted; the `apply_*` methods of `Discretization` are grid-aware. The third-medium contact examples
-  (`examples/internal_contact/`) call `discretization.laplacian` directly; on an adapted grid they would need
-  `apply_laplacian_operator_mugrid`.
+  the grid is adapted; the `apply_*` methods of `Discretization` are grid-aware. The NetCDF variant of the
+  third-medium contact example (`Example_2d_third_medium_contact_tr_minimal_net_cdf.py`) calls
+  `discretization.laplacian` directly; on an adapted grid it would need `apply_laplacian_operator_mugrid`.
 - `domain.py`: the 3D node offsets in `__init__` look inconsistent (node 7 gets the z half-pixel twice).
 - `discretization_library.trilinear_hex_1Q`: Q1 elements with one-point integration have hourglass modes. This may be intentional.

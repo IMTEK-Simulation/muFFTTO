@@ -99,6 +99,20 @@ Unreleased
   - Not yet: faces of adapted grids (`boundary_forces` raises), forces for elements with several nodes per pixel.
     Faces of adapted grids followed in step B4 (below).
 
+* Examples on bodies with faces (2026-12-04):
+  - `phase_field_fracture.CrackDensity.apply_operator(..., solid_q=1.0)` and `.rhs(..., solid_q=1.0)`: the damage
+    equation in the material only (1 in the material, 0 in a void frame or a notch), with the natural boundary
+    condition on its faces. Default unchanged, bit for bit.
+  - Example `examples/phase_field_fracture/example_2D_phase_field_fracture_notched_plate.py`: the single-edge-notched
+    tension test (a plate pulled by its grips, `Domain` + `CorrectedGreen`) on a regular grid and on a grid graded
+    towards the crack path, against Griffith with the toughness the grid dissipates.
+  - `examples/internal_contact/`: `example_2D_third_medium_contact_mean_strain.py` (periodic cell, mean shear)
+    replaces `Example_2d_third_medium_contact_tr_minimal.py`, which failed silently from $H_{10} = -0.44$ on
+    (`docs/known_issues.md` "Fixed"); `example_2D_third_medium_contact_dirichlet.py` loads the same frame by two
+    grips (Dirichlet conditions, corrected Green). The two scripts have the same structure.
+  - `docs/examples/boundary_conditions.md` (the page of `examples/boundary_conditions/`); the pages of internal
+    contact and phase-field fracture describe the new examples.
+
 * Grid adaptation, materials and the finite-strain TO example (2026-12-03, `docs/known_issues.md` "Fixed"):
   - `grid_adaptation`: rectangular grids of square pixels (`adapt_grid(..., cell=, fixed_components=)`); on a body
     with faces `zecevic` / `snap` take the geometry on the body, keep the void frame and let the face nodes slide

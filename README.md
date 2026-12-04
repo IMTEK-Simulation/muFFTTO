@@ -127,10 +127,13 @@ The `examples/` directory contains working examples organized by topic:
 - `overview_boundary_conditions.py`: one sheet with all of the above, every panel computed with the library
 
 **Internal Contact** (`examples/internal_contact/`)
-- Contact mechanics and third-medium interaction problems
+- Third-medium contact at finite strain: a frame with two sticks loaded by a mean shear (periodic cell) and the same
+  frame held by two grips (Dirichlet conditions); NetCDF output for muEye
 
 **Phase-Field Fracture** (`examples/phase_field_fracture/`)
-- AT2 brittle fracture of a periodic porous cell under macroscopic strain (staggered scheme, history field)
+- AT1 / AT2 brittle fracture of a periodic porous cell under macroscopic strain (staggered scheme, history field)
+- The single-edge-notched tension test: a plate pulled by its grips, on a regular grid and on a grid graded towards
+  the crack path, against Griffith
 
  
 

@@ -31,9 +31,10 @@ adjoint-based topology optimization built on top of it.
 | [Topology optimization](examples/topology_optimization.md) | `examples/topology_optimization/` | Phase-field inverse design of microstructures with prescribed effective conductivity/stiffness (adjoint sensitivities + L-BFGS) |
 | [Topology optimization from a bow-tie](examples/topology_optimization_bowtie.md) | `examples/topology_optimization_bowtie/` | Bow-tie (re-entrant honeycomb) initial design tuned to other Poisson ratios; phase-field or density filter + Heaviside projection |
 | [Grid adaptation](examples/grid_adaptation.md) | `examples/grid_adaptation/` | Homogenization on deformed (mapped) grids |
+| [Boundary conditions](examples/boundary_conditions.md) | `examples/boundary_conditions/` | Bodies with clamped, free and sliding faces (`domain.Domain`): cantilever, layer on a substrate, clamped box, Hertz contact by Dirichlet conditions, buckling against the elastica; corrected Green preconditioner |
 | [Analytical solutions](examples/analytical_solutions.md) | `examples/analytical_solutions/` | Hashin coated inclusion: verification against a closed-form solution |
-| [Internal contact](examples/internal_contact.md) | `examples/internal_contact/` | Third-medium contact at finite strain with a trust-region Newton solver |
-| [Phase-field fracture](examples/phase_field_fracture.md) | `examples/phase_field_fracture/` | AT1 / AT2 brittle fracture of a periodic cell (`muFFTTO.phase_field_fracture`): staggered elasticity (dual preconditioner) and damage (Green) solves |
+| [Internal contact](examples/internal_contact.md) | `examples/internal_contact/` | Third-medium contact at finite strain with a trust-region Newton solver, loaded by a mean shear or by grips (Dirichlet) |
+| [Phase-field fracture](examples/phase_field_fracture.md) | `examples/phase_field_fracture/` | AT1 / AT2 brittle fracture (`muFFTTO.phase_field_fracture`): a periodic porous cell (dual preconditioner) and a notched plate pulled by its grips on a graded grid (corrected Green); staggered elasticity and damage solves |
 
 3. **[Saving and loading fields](io.md)**: `io_utils`, MPI-parallel NetCDF
    output and restart through muGrid.

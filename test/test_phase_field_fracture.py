@@ -101,3 +101,43 @@ def test_damage_equation_for_constant_history(model):
     d.s[...] = 0.0
     solvers.conjugate_gradients(disc.communicator, disc.field_collection, K, rhs, d, M, tol=1e-10)
     np.testing.assert_allclose(d.s, (2 * H - density.rhs_offset) / (density.reaction + 2 * H), rtol=1e-8)
+
+
+@pytest.mark.parametrize('model', ['AT2', 'AT1'])
+def test_damage_equation_in_a_body_with_faces(model):
+    """solid_q = 1 in the body, 0 in the void frame: the natural boundary condition on the faces, so a constant H gives
+    the constant damage of the periodic cell in the whole body (without the mask the frame would pull it down)."""
+    body = domain.Domain([1.0, 0.5], 'conductivity', boundaries={'left': 'free', 'right': 'free', 'bottom': 'free',
+                                                                 'top': 'free'}, void_thickness=0.125)
+    disc = domain.Discretization(body, nb_of_pixels_global=(16, 8), element_type='bilinear_rectangle')
+    density = phase_field_fracture.CrackDensity(model, Gc=1.0, length_scale=0.1)
+    H = 7.0
+    solid = disc.body_pixel_mask()
+    solid_q = np.broadcast_to(solid, (len(disc.quadrature_weights),) + solid.shape).astype(float)
+    history = disc.get_quad_field_scalar(name='history')
+    history.s[...] = H
+    work = (disc.get_gradient_size_field(name='work_gradient'), disc.get_quad_field_scalar(name='work_quad'),
+            disc.get_unknown_size_field(name='work_nodal'))
+
+    def K(x, Kx):
+        density.apply_operator(disc, x, Kx, density.reaction_field(history.s), *work, solid_q=solid_q)
+
+    def K_reference(input_field_inxyz, output_field_inxyz):
+        density.apply_operator(disc, input_field_inxyz, output_field_inxyz, density.preconditioner_reaction, *work)
+
+    rhs = disc.get_unknown_size_field(name='rhs')
+    density.rhs(disc, history.s, rhs, work[1], solid_q=solid_q)
+    M = preconditioners.Green(disc, operator=K_reference, invert_zero_mode=True, name='green_damage')
+    d = disc.get_unknown_size_field(name='damage')
+    d.s[...] = 0.0
+    solvers.conjugate_gradients(disc.communicator, disc.field_collection, K, rhs, d, M, tol=1e-10)
+    body_nodes = ~disc.void_node_mask()[0]
+    expected = (2 * H - density.rhs_offset) / (density.reaction + 2 * H)
+    np.testing.assert_allclose(d.s[0, 0][body_nodes], expected, rtol=1e-7)   # (the void nodes: no equation)
+
+    # solid_q = 1 is the operator without a mask, bit for bit
+    x, a, b = (disc.get_unknown_size_field(name=n) for n in ('x', 'a', 'b'))
+    x.s[...] = np.random.default_rng(0).standard_normal(x.s.shape)
+    density.apply_operator(disc, x, a, density.reaction_field(history.s), *work)
+    density.apply_operator(disc, x, b, density.reaction_field(history.s), *work, solid_q=1.0)
+    np.testing.assert_array_equal(a.s, b.s)
