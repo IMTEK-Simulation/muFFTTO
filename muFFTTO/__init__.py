@@ -71,13 +71,6 @@ grid_adaptation
     Adaptation methods that return the vertex coordinates: interface-fitted
     (``zecevic``, ``snap``), ``graded``, graded + fitted, geometries from
     images (Otsu's threshold).
-analytical_grid_adaptation, grid_adaptation_methods_Zecevic,
-grid_adaptation_arbitrary
-    Grid adaptation (conformal-grid / spring-relaxation, after Zecevic et al.)
-    that moves grid nodes onto material interfaces.
-otsu
-    Otsu-threshold image segmentation and edge/region detection used to
-    obtain phase indicators for grid adaptation.
 visualization_utils
     Matplotlib helpers for plotting fields on (deformed) 2D grids.
 io_utils

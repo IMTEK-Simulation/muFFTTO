@@ -1676,4 +1676,5 @@ Variable names carry their array layout as a suffix. For example,
   FFT-based micromechanical models using conformal grid.* Mechanics of
   Materials 212 (2026) 105512, doi:10.1016/j.mechmat.2025.105512.
 * N. Otsu. *A threshold selection method from gray-level histograms.* IEEE
-  Transactions on Systems, Man, and Cybernetics 9 (1979) 62–66. (`muFFTTO/otsu.py`)
+  Transactions on Systems, Man, and Cybernetics 9 (1979) 62–66.
+  (`grid_adaptation.otsu_threshold`)

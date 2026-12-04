@@ -96,6 +96,11 @@ Unreleased
     0.15 h^2, the misassigned area 10 to 100 times smaller. Grids of `zecevic` differ from before; `snap` is
     unchanged (uniform springs).
   - The notched-plate fracture example uses `grid_adaptation.graded` (the same grid).
+  - Removed the earlier adaptation modules, which `grid_adaptation.py` replaces: `grid_adaptation_methods_Zecevic`
+    (circle; `zecevic` with `'circle_inclusion'` fits better: misassigned area 2e-6 instead of 3e-5 and min J
+    0.16 h^2 instead of 0.02 h^2 on 64 x 64), `grid_adaptation_methods_Zecevic_arbitrary` and `otsu` (images:
+    `image_geometry`, `otsu_threshold`, without OpenCV), `analytical_grid_adaptation` (non-periodic reference:
+    `zecevic(..., boundary='fixed')` on a body with faces) and its test.
   - Examples `examples/grid_adaptation/example_2D_adaptation_methods.py` (all methods on a microstructure from an
     image) and `example_2D_adapted_grid_hashin.py` (Hashin's coated cylinder: the effective bulk modulus converges
     as O(h^2) on the fitted grid, O(h) on the regular grid); tests `test/test_grid_adaptation.py`.

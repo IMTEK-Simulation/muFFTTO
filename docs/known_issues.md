@@ -52,12 +52,6 @@ to a single example are listed at the end of that example's walkthrough page in
 | one-point hexahedra (`trilinear_hexahedron_1Q*`) on a curved adapted grid | The centre-point rule integrates the pulled-back problem exactly only on parallelepiped voxels, so the element does not pass the patch test there: a homogeneous material gives a small nonzero right-hand side, and its $\mathbb C^{\rm eff}$ has a relative error that vanishes under refinement (about 8e-7 on 4³ voxels to 5e-9 on 32³ for a smooth map). The uniform gradient of Flanagan & Belytschko would remove it; it is not implemented. `trilinear_hexahedron` passes the patch test (theory §8.6). |
 | `error_bounds.TotalErrorStoppingRule` on adapted grids | The two-sided bounds stay guaranteed, but the rule compares them with the PT estimate of the algebraic error, which is not guaranteed. With the Green preconditioner of the regular grid, PCG has plateaus on which the estimate is much smaller than the true algebraic error, so the rule can stop before the algebraic error is below `theta` times the width of the interval. |
 
-## Open: legacy code that cannot run
-
-Not removed yet.
-
-- `grid_adaptation_methods_Zecevic.py`: the default `ref_grid_coords_ixyz=None` is not handled. Several helpers assume square grids (`N = shape[0]`).
-
 ## Open: questionable geometry and semantics
 
 - `domain.py`: the default `communicator=` argument is evaluated at import time.
