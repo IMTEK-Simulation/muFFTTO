@@ -25,6 +25,9 @@ gradient ``B_a . F^-1`` and its result enters as the flux of the regular grid, `
 ``K = B^T W [J tangent(B . F^-1) . F^-T]`` is again the matrix-free operator. A pixel mean inside ``tangent`` must
 then use the physical weights ``w_q J`` (otherwise ``K`` is not symmetric).
 
+For tiny grids, tests and debugging, :func:`dense_system_matrix` builds the dense ``K`` column by column from the
+matrix-free operator.
+
 Serial only (one MPI process).
 """
 import itertools
@@ -123,3 +126,33 @@ def bordered(K, column):
     column = np.asarray(column, dtype=float)
     c = sparse.csr_matrix(column[:-1, None])
     return sparse.bmat([[K, c], [c.T, sparse.csr_matrix([[column[-1]]])]], format='csr')
+
+
+def dense_system_matrix(discretization, material, formulation=None):
+    """The dense system matrix ``K``, one column ``K e_i`` per unit vector ``e_i`` of the matrix-free operator
+    (:meth:`~muFFTTO.discretization.Discretization.apply_system_matrix_mugrid`), for tiny grids, tests and debugging.
+
+    Parameters
+    ----------
+    discretization : muFFTTO.discretization.Discretization
+    material : muGrid Field or ndarray
+        Material tangent, as for the system matrix.
+    formulation : str, optional
+        Passed to the system matrix (``'small_strain'`` uses the symmetrised gradient).
+
+    Returns
+    -------
+    K : ndarray [N, N]
+        ``N`` unknowns in the order of ``field.s.ravel()`` ([f, n, x, y(, z)], C order). Row ``i`` holds ``K e_i``,
+        the ``i``-th column (``K`` is symmetric). Dense: ``N^2`` entries.
+    """
+    unit_impulse = discretization.get_unknown_size_field(name='dense_system_matrix_impulse')
+    response = discretization.get_unknown_size_field(name='dense_system_matrix_response')
+    K = np.zeros((unit_impulse.s.size, unit_impulse.s.size))
+    for i, position in enumerate(np.ndindex(unit_impulse.s.shape)):
+        unit_impulse.s.fill(0)
+        unit_impulse.s[position] = 1
+        discretization.apply_system_matrix_mugrid(material_data_field=material, input_field_inxyz=unit_impulse,
+                                                  output_field_inxyz=response, formulation=formulation)
+        K[i] = response.s.ravel()
+    return K

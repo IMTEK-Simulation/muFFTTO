@@ -1528,57 +1528,6 @@ class Discretization:
             # gradient_field.s[...] = np.einsum('ijkl...,kl...->ij...', material_data.s, gradient_field.s)
             tensor_operations.ddot42(material_data, gradient_field, gradient_field)
 
-    def get_system_matrix_mugrid(self, material_data_field, formulation=None):
-        """
-        Function that assembly global system matrix K
-        - memory hungry process that returns
-        - loop over all possible unit impulses, to get all columns of system matrix
-        Parameters
-        ----------
-        material_data_field : numpy ndarray of discretized  material data tangent field
-                - conductivity shape  [i,j,q,x,y,z] and i,j  = 0,...,d-1.
-                - elasticity shape   [i,j,k,l,q,x,y,z] and i,j,k,l = 0,...,d-1.
-        Returns
-        -------
-        K_system_matrix : system matrix with shape [nb_dof,nb_dofs]# TODO look for orderign
-            - ordering of dofs as follows:
-                - first are all degrees of freedom for displacement in x direction
-                - second are all degrees of freedom for displacement in y direction
-                - third are all degrees of freedom for displacement in z direction
-                K = [ K_00   K_01   K_02,
-                      K_10   K_11   K_12,
-                      K_20   K_21   K_22]
-
-        formulation : str, optional
-            Passed to :meth:`apply_system_matrix_mugrid` (``'small_strain'``
-            uses the symmetrised gradient).
-
-        Notes
-        -----
-        The dof ordering is that of ``np.ndindex`` over the local array
-        ``[f, n, x, y, z]`` (C order). Row ``i`` stores ``K e_i``, i.e. the
-        ``i``-th column (``K`` is symmetric). Dense ``O(N^2)`` memory; meant
-        for small grids, tests and debugging, and only meaningful on a single
-        MPI rank.
-        """
-
-        unit_impulse = self.get_unknown_size_field(name='unit_impulse')
-        K_impulse = self.get_unknown_size_field(name='K_impulse')
-        K_system_matrix = np.zeros([np.prod(unit_impulse.s.shape), np.prod(unit_impulse.s.shape)])
-        i = 0
-        for impuls_position in np.ndindex(unit_impulse.s.shape):
-            unit_impulse.s.fill(0)
-            unit_impulse.s[impuls_position] = 1
-            self.apply_system_matrix_mugrid(material_data_field=material_data_field,
-                                            input_field_inxyz=unit_impulse,
-                                            output_field_inxyz=K_impulse,
-                                            formulation=formulation)
-
-            K_system_matrix[i] = K_impulse.s.flatten()
-            i += 1
-
-        return K_system_matrix
-
     def apply_system_matrix_mugrid(self,
                                    material_data_field,
                                    input_field_inxyz,

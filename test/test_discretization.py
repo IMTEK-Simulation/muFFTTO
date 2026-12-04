@@ -10,6 +10,7 @@ from muFFTTO import domain
 from muFFTTO import solvers
 from muFFTTO import material_models
 from muFFTTO import preconditioners
+from muFFTTO import sparse_assembly
 
 
 def test_discretization_initialization():
@@ -593,9 +594,10 @@ def test_2D_system_matrix_symmetricity():
                 mat_1 = np.array([[1, 0], [0, 1]])
                 material_data_field_.s[...] = mat_1[:, :, np.newaxis, np.newaxis, np.newaxis]
             if problem_type == 'elasticity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation='small_strain')
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_,
+                                                        formulation='small_strain')
             elif problem_type == 'conductivity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation=None)
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_, formulation=None)
             # test symmetricity
 
             assert np.allclose(K, K.T, rtol=1e-15, atol=1e-14), \
@@ -636,9 +638,10 @@ def test_3D_system_matrix_symmetricity():
                 mat_1 = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1]])
                 material_data_field_.s[...] = mat_1[:, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis]
             if problem_type == 'elasticity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation='small_strain')
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_,
+                                                        formulation='small_strain')
             elif problem_type == 'conductivity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation=None )
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_, formulation=None)
 
             # test symmetricity
 
@@ -1044,7 +1047,7 @@ def test_1Q_system_matrix_symmetry():
     C = np.eye(3)
     mat.s[...] = C[:, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis]
 
-    K = disc.get_system_matrix_mugrid(mat, formulation=None)
+    K = sparse_assembly.dense_system_matrix(disc, mat, formulation=None)
     assert np.allclose(K, K.T, rtol=1e-14, atol=1e-13), \
         f"K not symmetric, max asymmetry: {np.abs(K - K.T).max()}"
 
@@ -1063,7 +1066,7 @@ def test_1Q_system_matrix_column_sum_zero():
     C = np.eye(3)
     mat.s[...] = C[:, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis]
 
-    K = disc.get_system_matrix_mugrid(mat, formulation=None)
+    K = sparse_assembly.dense_system_matrix(disc, mat, formulation=None)
     col_sums = np.abs(K.sum(axis=0))
     assert np.allclose(col_sums, 0, atol=1e-12), \
         f"Column sums not zero, max: {col_sums.max()}"

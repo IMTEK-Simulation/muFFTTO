@@ -302,7 +302,6 @@ def test_green_preconditioner_is_inverse_of_homogeneous_problem(
     # Apply system matrix: f_0 = K @ x_0
     f_0 = discretization.get_unknown_size_field(name='f_0')
     K_fun(x_0, f_0)
-    #K=discretization.get_system_matrix_mugrid( material_data_field=material_data_field)
     # Apply preconditioner: x_1 = M @ f_0 (should recover x_0)
     x_1 = discretization.get_unknown_size_field(name='x_1')
     M_fun(f_0, x_1)

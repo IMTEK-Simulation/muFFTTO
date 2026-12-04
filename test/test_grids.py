@@ -27,7 +27,8 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
-from muFFTTO import domain, grid_adaptation, grids, material_models, preconditioners, solvers, solvers_nonlinear
+from muFFTTO import domain, grid_adaptation, grids, material_models, preconditioners, solvers
+from muFFTTO import solvers_nonlinear, sparse_assembly
 from muFFTTO.material_data import ScaledMaterial
 from muFFTTO.tensor_operations import to_host
 
@@ -312,7 +313,7 @@ def test_system_matrix_is_symmetric_with_constant_null_space(problem, element, n
     disc = make_mapped(problem, element, nb_pixels, smooth_map(SIZES[:len(nb_pixels)], strength=0.6, seed=7))
     C = random_material(disc)
     formulation = 'small_strain' if problem == 'elasticity' else None
-    K = disc.get_system_matrix_mugrid(C, formulation=formulation)
+    K = sparse_assembly.dense_system_matrix(disc, C, formulation=formulation)
     scale = np.max(np.abs(K))
     np.testing.assert_allclose(K, K.T, rtol=0, atol=1e-13 * scale)
     nb_components = disc.cell.unknown_shape[0]

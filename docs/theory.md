@@ -503,7 +503,7 @@ with minor symmetry, which is checked (Section 2.3).
 | $K x$ | `apply_system_matrix_mugrid(material_data_field, input_field_inxyz, output_field_inxyz, formulation=None)` |
 | nonlinear residual $-B^TW\sigma(\nabla u)$ | `get_rhs_explicit_stress_mugrid(stress_function, gradient_field_ijqxyz, rhs_inxyz)` |
 | $K x$ with a constitutive callable | `apply_system_matrix_mugrid_explicit_stress(constitutive, input_field_inxyz, output_field_inxyz)` |
-| dense $K$ (debugging, tiny grids, 1 rank) | `get_system_matrix_mugrid(material_data_field, formulation)` |
+| dense $K$ (debugging, tiny grids, 1 rank) | `sparse_assembly.dense_system_matrix(discretization, material, formulation)` |
 
 ### 5.2 Matrix-free operator
 

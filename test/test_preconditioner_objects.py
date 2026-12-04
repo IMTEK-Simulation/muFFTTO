@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from muFFTTO import domain, material_data, material_models, preconditioners, solvers
+from muFFTTO import domain, material_data, material_models, preconditioners, solvers, sparse_assembly
 
 
 def make(element, problem, nb_pixels):
@@ -71,7 +71,7 @@ def test_jacobi_divides_by_the_diagonal():
     C_ref, formulation = reference(d, 'elasticity')
     _, material = scaled_two_phase(d, C_ref)
     jacobi = preconditioners.Jacobi(d, material, formulation=formulation)
-    K = d.get_system_matrix_mugrid(material, formulation=formulation)
+    K = sparse_assembly.dense_system_matrix(d, material, formulation=formulation)
     r = random_field(d, 'r', 2)
     z = d.get_unknown_size_field(name='z')
     jacobi(r, z)
@@ -85,7 +85,7 @@ def test_green_jacobi_is_scaled_green():
     I_ref = 2.0 * preconditioners.isotropic_identity(2)
     gj = preconditioners.GreenJacobi(d, I_ref, material, formulation=formulation)
     green = preconditioners.Green(d, I_ref, formulation=formulation, name='plain-green')
-    diagonal = np.diag(d.get_system_matrix_mugrid(material, formulation=formulation)).reshape(
+    diagonal = np.diag(sparse_assembly.dense_system_matrix(d, material, formulation=formulation)).reshape(
         d.get_unknown_size_field(name='probe').s.shape)
     r = random_field(d, 'r', 3)
     z, scaled, inner = (d.get_unknown_size_field(name=n) for n in ('z', 'scaled', 'inner'))
