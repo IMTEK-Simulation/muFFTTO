@@ -64,6 +64,13 @@ topology_optimization
 topology_optimization_conductivity
     Flux-matching objective and adjoint sensitivities for conductivity
     topology optimization.
+grids
+    Regular and adapted grids: ``Discretization(..., grid='adapted')``,
+    ``grid.set_grid_deformation(x)`` moves the vertices.
+grid_adaptation
+    Adaptation methods that return the vertex coordinates: interface-fitted
+    (``zecevic``, ``snap``), ``graded``, graded + fitted, geometries from
+    images (Otsu's threshold).
 analytical_grid_adaptation, grid_adaptation_methods_Zecevic,
 grid_adaptation_arbitrary
     Grid adaptation (conformal-grid / spring-relaxation, after Zecevic et al.)

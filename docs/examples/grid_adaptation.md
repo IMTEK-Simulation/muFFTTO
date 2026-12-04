@@ -8,6 +8,8 @@ Examples: [`examples/grid_adaptation/`](../../examples/grid_adaptation/)
 | `example_2D_homogenization_elasticity_transformed_grid.py` | the same for small-strain elasticity (effective tangent in Voigt notation) |
 | `example_2D_adapted_grid_elasticity.py` | a stiff circular inclusion on a regular and on an interface-fitted grid (Zecevic et al., snapping), against a fine regular grid |
 | `example_2D_adapted_grid_preconditioners.py` | the five preconditioners (Green, Jacobi, Green-Jacobi, Dual, multigrid) on an interface-fitted grid |
+| `example_2D_adaptation_methods.py` | every adaptation method on a microstructure given as an image: Otsu's threshold, the regular, fitted, graded and graded + fitted grid |
+| `example_2D_adapted_grid_hashin.py` | Hashin's coated cylinder: the effective bulk modulus converges as $O(h^2)$ on the fitted grid, $O(h)$ on the regular grid |
 
 All four solve the periodic cell problem on a grid whose nodes have been moved. The unknowns, the FFT and the
 preconditioners stay on the regular grid; the operators pull the physical grid back to it. The same functions are
@@ -61,6 +63,40 @@ circular inclusion with `grid_adaptation.zecevic(disc, geometry)` and `grid_adap
 vertex coordinates and the phase of every pixel for `set_grid_deformation(x, phase=phase)`; the same discretization is
 adapted twice.
 
+The methods ([theory §8.4](../theory.md#84-adaptation-methods)), all in `muFFTTO/grid_adaptation.py`:
+
+```python
+x, phase = grid_adaptation.zecevic(disc, geometry)                      # fitted to the interface (2D)
+x, phase = grid_adaptation.snap(disc, geometry)                         # nodes snapped onto it (2D)
+x = grid_adaptation.graded(disc, focus=(0.3, None), strength=0.6)       # towards the line x = 0.3 L_x (2D, 3D)
+phase = grid_adaptation.pixel_phase(disc, geometry, x=x)                # the phase at the pixel centres of x
+x, phase = grid_adaptation.zecevic(disc, geometry, grading={'focus': (0.3, 0.6), 'strength': 0.6})  # both
+geometry = grid_adaptation.image_geometry(image)                        # from a gray image (Otsu's threshold)
+x, phase = grid_adaptation.zecevic(disc, geometry, cache='data/grids')  # stored, read again by the next run
+```
+
+## Hashin's coated cylinder: convergence on fitted grids
+
+`example_2D_adapted_grid_hashin.py`. A soft core ($r_1 = 0.2$) in a stiff shell ($r_2 = 0.4$), in a matrix with
+Hashin's bulk modulus $\kappa_3$, is neutral under a hydrostatic strain: the cell has the effective bulk modulus
+$\kappa_3$ exactly, so the error of $\kappa_{\rm eff}$ measures how well the grid represents the two circles. One
+cell problem per grid ($E = I$, $\kappa_{\rm eff} = (\bar\sigma_{xx}+\bar\sigma_{yy})/4$), Green-Jacobi CG to
+`tol=1e-10`; the geometry given to the methods is the shell (two phases), and a pixel outside the shell is core or
+matrix by its centre (`pixel_phase`). Relative error of $\kappa_{\rm eff}$:
+
+| N | regular | snap | zecevic |
+|---|---|---|---|
+| 16 | 2.1e-2 | 4.5e-2 | 1.1e-2 |
+| 32 | 5.9e-3 | 1.3e-3 | 2.4e-3 |
+| 64 | 1.4e-2 | 9.0e-3 | 5.5e-4 |
+| 128 | 3.8e-3 | 3.3e-3 | 1.3e-4 |
+| 256 | 1.1e-3 | 1.7e-3 | 3.3e-5 |
+
+The fitted grid (`zecevic`) converges as $O(h^2)$ (observed orders 2.15, 2.10, 2.07, 2.00): its element edges are
+chords of the circles. The regular grid converges as $O(h)$ and oscillates with the staircase; `snap` leaves the
+elements crossed diagonally by a circle cut and behaves like the regular grid. The fitted grids are stored in
+`data/hashin_grids` (`cache=`), so a second run only solves.
+
 ## Walkthrough: `example_2D_homogenization_conductivity_transformed_grid.py`
 
 1. **Cell, discretization and grid.** A unit cell of 32 × 32 pixels with linear triangles (two quadrature points per
@@ -91,6 +127,8 @@ python examples/grid_adaptation/example_2D_homogenization_conductivity_transform
 python examples/grid_adaptation/example_2D_homogenization_elasticity_transformed_grid.py
 python examples/grid_adaptation/example_2D_adapted_grid_elasticity.py
 python examples/grid_adaptation/example_2D_adapted_grid_preconditioners.py      # also with mpirun
+python examples/grid_adaptation/example_2D_adaptation_methods.py
+python examples/grid_adaptation/example_2D_adapted_grid_hashin.py               # also with mpirun
 ```
 
 The solves run under MPI; the figures are drawn in serial runs only and saved in `figures/<script name>/`.

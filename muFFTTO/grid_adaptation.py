@@ -48,7 +48,9 @@ Methods
        below ``tolerance`` h; this distributes the nodes evenly along the curve
        (paper Fig. 2);
     3. interior nodes: weighted springs ``k / (dist + a)^b`` with ``dist`` the
-       L1 (grid) distance to the boundary (paper Eq. 14), boundary fixed;
+       L1 (grid) distance to the boundary (paper Eq. 14), boundary fixed; the
+       springs act on the node displacement, so the regular grid is their
+       equilibrium and only the moves of the boundary spread into the interior;
     4. safeguard: J at the Gauss points >= ``min_jacobian`` h^2 (paper: det F
        of the voxel >= 0.01); a move that violates it is undone within the
        iteration. The corners of an element are not checked, so elements may
@@ -81,12 +83,17 @@ let the nodes of a face slide along it (``boundary='sliding'``: the face stays
 planar, as a sliding face needs) or keep them (``'fixed'``); internally the
 fixed components of the node displacement (``adapt_grid(fixed_components=...)``).
 """
+import hashlib
+import itertools
+import os
+
 import numpy as np
 from scipy import ndimage
 
 from muFFTTO import geometry as geometry_library
 
-__all__ = ['zecevic', 'snap', 'adapt_grid', 'project_nodes_to_interface', 'grid_quality', 'plot_grid', 'METHODS']
+__all__ = ['zecevic', 'snap', 'graded', 'graded_axis', 'pixel_phase', 'image_geometry', 'otsu_threshold', 'adapt_grid',
+           'project_nodes_to_interface', 'grid_quality', 'plot_grid', 'METHODS']
 
 GAUSS = 0.5 - 0.5 / np.sqrt(3.0)          # 2-point Gauss abscissae in [0, 1]: GAUSS, 1 - GAUSS
 
@@ -286,14 +293,20 @@ def _neighbour_offsets(d_g, h):
 
 
 def _relax_interior(d_g, fixed, h, iterations, stiffness=None, constrain=None):
-    """Weighted Laplace (springs with rest length 0) of the free nodes, fixed nodes kept; ``constrain(d_g)`` after
-    every sweep (fixed components of nodes, e.g. on the faces of a body)."""
+    """Weighted Laplace of the node displacement (Jacobi): every free node moves to the weighted mean of the
+    displacements of its four neighbours, fixed nodes kept; ``constrain(d_g)`` after every sweep (fixed components of
+    nodes, e.g. on the faces of a body).
+
+    The springs act on the displacement, ``sum_k w_k (d_k - d) = 0``, so the regular grid (``d = 0``) is the
+    equilibrium and the weights only decide how far the moves of the boundary spread. Springs on the positions
+    (``sum_k w_k (x_k - x) = 0``, rest length 0) would pull the whole grid towards the stiff springs at the interface
+    when the weights vary; then the interface nodes cannot reach the interface without invalid elements."""
     weights = np.ones((4,) + fixed.shape) if stiffness is None else np.array(
         [np.roll(stiffness, sign, axis=axis - 1) for axis, sign in ((1, -1), (1, 1), (2, -1), (2, 1))])
     total = weights.sum(axis=0)
     for _ in range(iterations):
-        offsets = _neighbour_offsets(d_g, h)
-        update = np.sum(weights[:, None] * offsets, axis=0) / total
+        neighbours = np.array([np.roll(d_g, sign, axis=axis) for axis, sign in ((1, -1), (1, 1), (2, -1), (2, 1))])
+        update = np.sum(weights[:, None] * (neighbours - d_g), axis=0) / total
         d_g = np.where(fixed, d_g, d_g + update)
         if constrain is not None:
             d_g = constrain(d_g)
@@ -606,7 +619,8 @@ def adapt_grid(nb_pixels, geometry, method='zecevic', geometry_parameters=None, 
 # ---------------------------------------------------------------------------
 # The methods for a discretization: vertex coordinates for grid.set_grid_deformation
 # ---------------------------------------------------------------------------
-def zecevic(discretization, geometry, geometry_parameters=None, boundary='sliding', **options):
+def zecevic(discretization, geometry, geometry_parameters=None, boundary='sliding', grading=None, cache=None,
+            **options):
     """Interface-fitted grid of Zecevic et al. (see the module docstring) for ``discretization``.
 
     Returns the vertex coordinates ``x [2, Nx, Ny]`` and the phase ``[Nx, Ny]`` (0 / 1) of every pixel, the
@@ -617,16 +631,218 @@ def zecevic(discretization, geometry, geometry_parameters=None, boundary='slidin
     A body with faces (:class:`muFFTTO.domain.Domain`): the geometry is given on the body (its unit cell, stretched
     to the body), the void frame does not move, and the nodes of a face slide along it (``boundary='sliding'``, the
     face stays planar) or stay where they are (``'fixed'``).
+
+    ``grading``: a dict ``{'focus': ..., 'strength': ...}`` as for :func:`graded`. The grid is then fitted to the
+    interface *and* graded: the fit is done in the coordinates of the graded grid (on the geometry pulled back by the
+    graded map), and the fitted grid is graded, ``x = graded map(X + d_fit)``. The nodes of the fit stay on the
+    interface, because the graded map maps the pulled-back interface onto the interface.
+
+    ``cache``: a folder. The grid is stored there and read again by a later call with the same parameters (the
+    method, the grid, the cell, ``boundary``, ``grading``, the options and the geometry sampled on the image of the
+    signed distance), instead of being computed again.
     """
-    return _vertex_coordinates(discretization, geometry, 'zecevic', geometry_parameters, options, boundary)
+    return _vertex_coordinates(discretization, geometry, 'zecevic', geometry_parameters, options, boundary, grading,
+                               cache)
 
 
-def snap(discretization, geometry, geometry_parameters=None, boundary='sliding', **options):
+def snap(discretization, geometry, geometry_parameters=None, boundary='sliding', grading=None, cache=None, **options):
     """Nodes snapped onto the interface (see the module docstring) for ``discretization``; returns ``x, phase``
-    and treats a body with faces as :func:`zecevic`."""
-    return _vertex_coordinates(discretization, geometry, 'snap', geometry_parameters, options, boundary)
+    and treats a body with faces, ``grading`` and ``cache`` as :func:`zecevic`."""
+    return _vertex_coordinates(discretization, geometry, 'snap', geometry_parameters, options, boundary, grading, cache)
 
 
+# ---------------------------------------------------------------------------
+# Graded grids: nodes clustered towards a point, a line or a plane (2D and 3D)
+# ---------------------------------------------------------------------------
+def graded_axis(s, focus, strength, periodic=True):
+    """The grading of one axis: the reference coordinate ``s`` -> the graded coordinate ``g(s)``, both fractions of
+    the axis. The focus stays where it is, ``g(focus) = focus``, and the spacing of the graded nodes, ``h g'(s)``,
+    is ``(1 - strength) h`` there and grows smoothly to ``(1 + strength) h`` farthest from it.
+
+    A periodic axis: ``g'(s) = 1 - strength cos(2 pi (s - focus))``, whose mean is 1, so ::
+
+        g(s) = s - strength / (2 pi) sin(2 pi (s - focus)),        g(s + 1) = g(s) + 1,
+
+    coarsest half a period from the focus (the whole grid may shift, ``x - X`` stays periodic).
+
+    An axis with faces (``g(0) = 0``, ``g(1) = 1``: the faces stay): a half cosine on either side of the focus,
+    coarsest at the faces, ::
+
+        g(s) = s + strength c / pi sin(pi s / c)                     for s <= c = focus,
+        g(s) = s - strength (1 - c) / pi sin(pi (s - c) / (1 - c))   for s >= c;
+
+    ``g'`` and ``g''`` are continuous at the focus. A focus on a face (0 or 1) refines only that face, and the focus
+    1/2 gives the periodic formula.
+
+    ``g' >= 1 - strength > 0``: the map is monotone, the graded grid valid.
+    """
+    if periodic:
+        return s - strength / (2 * np.pi) * np.sin(2 * np.pi * (s - focus))
+    c = focus
+    below = s + strength * c / np.pi * np.sin(np.pi * s / c) if c > 0 else s
+    above = s - strength * (1 - c) / np.pi * np.sin(np.pi * (s - c) / (1 - c)) if c < 1 else s
+    return np.where(s <= c, below, above)
+
+
+def _graded_cell_map(discretization, focus, strength=0.5):
+    """The graded map on the fractions ``t`` of the whole cell (points ``[dim, ...]`` -> points): every axis with a
+    focus graded by :func:`graded_axis` within the body; the faces and the void frame beyond them stay."""
+    disc = discretization
+    dim = disc.domain_dimension
+    if len(focus) != dim:
+        raise ValueError(f'graded: focus needs one entry per axis (a fraction of the body or None), got {focus}')
+    strength = np.broadcast_to(np.asarray(strength, dtype=float), (dim,))
+    for axis in range(dim):
+        if focus[axis] is not None and not (0 <= focus[axis] <= 1 and 0 <= strength[axis] < 1):
+            raise ValueError(f'graded: focus must be in [0, 1] (a fraction of the body) and strength in [0, 1), got '
+                             f'focus {focus}, strength {tuple(strength)}')
+    nb = np.asarray(disc.nb_of_pixels_global, dtype=float)
+    lower = np.asarray(disc.body_pixel_offset) / nb                    # the body, in fractions of the cell
+    length = np.asarray(disc.nb_body_pixels) / nb
+
+    def grade(t):
+        graded_t = np.array(t, dtype=float, copy=True)
+        for axis in range(dim):
+            if focus[axis] is None:
+                continue
+            periodic = axis in disc.domain.periodic_axes
+            s = (t[axis] - lower[axis]) / length[axis]                  # 0 at the lower face, 1 at the upper face
+            g = lower[axis] + length[axis] * graded_axis(s, focus[axis], strength[axis], periodic)
+            graded_t[axis] = g if periodic else np.where((s > 0) & (s < 1), g, t[axis])
+        return graded_t
+
+    return grade
+
+
+def graded(discretization, focus, strength=0.5):
+    """A grid graded towards a point, a line or a plane: the vertex coordinates ``x [dim, Nx, Ny(, Nz)]`` for
+    ``discretization.grid.set_grid_deformation(x)`` (2D and 3D).
+
+    Every axis with a focus is graded on its own (:func:`graded_axis`; a separable map, so grid lines, faces and
+    planes of nodes stay planar): the spacing is ``(1 - strength) h`` at the focus and grows smoothly to
+    ``(1 + strength) h`` farthest from it, the number of nodes stays the same.
+
+    Parameters
+    ----------
+    discretization : Discretization
+        With ``grid='adapted'``.
+    focus : sequence, one entry per axis
+        The fraction of the body (of the cell for a periodic cell) where the nodes cluster, 0 at its lower face and
+        1 at its upper face, or None for an axis that stays regular. E.g. ``(0.5, None)``: towards the line
+        x = L_x / 2; ``(0.5, 1.0)``: towards the middle of the upper face.
+    strength : float or sequence of float, in [0, 1)
+        For all axes or one per axis.
+
+    On a body with faces an axis is graded within the body only: the faces stay where they are (and planar), the
+    void frame beyond a face moves only along it, with the grid lines through the body. The phase of a pixel is the
+    material at its centre on the graded grid (:func:`pixel_phase`). Every MPI rank computes the same grid.
+    """
+    disc = discretization
+    dim = disc.domain_dimension
+    shape = (dim,) + (1,) * dim
+    t = np.indices(disc.nb_of_pixels_global, dtype=float) / np.reshape(disc.nb_of_pixels_global, shape)
+    return _graded_cell_map(disc, focus, strength)(t) * np.reshape(np.asarray(disc.domain_size, dtype=float), shape)
+
+
+def pixel_phase(discretization, geometry, x=None, geometry_parameters=None):
+    """The phase (0 / 1) of every pixel of the grid with the vertices ``x [dim, Nx, Ny(, Nz)]`` (default: the
+    regular grid): the geometry at the centre of the pixel (the mean of its corners), ``[Nx, Ny(, Nz)]``, the whole
+    grid.
+
+    ``geometry`` and ``geometry_parameters`` as for :func:`zecevic`: a name from :func:`muFFTTO.geometry.available`
+    or a callable ``phase(points)``, on the unit cell stretched to the cell (to the body for a body with faces; the
+    void frame gets the phase of the nearest body point). E.g. the phase on a graded grid."""
+    disc = discretization
+    dim = disc.domain_dimension
+    shape = (dim,) + (1,) * dim
+
+    def column(values):
+        return np.reshape(np.asarray(values, dtype=float), shape)
+
+    X = np.indices(disc.nb_of_pixels_global, dtype=float) * column(disc.pixel_size)
+    d = 0.0 * X if x is None else np.asarray(x, dtype=float) - X     # periodic: pixel i has the vertices i and i + 1
+    corners = [np.roll(d, [-k for k in offset], axis=tuple(range(1, dim + 1)))
+               for offset in itertools.product((0, 1), repeat=dim)]
+    centre = X + 0.5 * column(disc.pixel_size) + np.mean(corners, axis=0)
+    t = np.mod(centre / column(disc.domain_size), 1.0)                                   # fractions of the cell
+    s = np.clip((t * column(disc.nb_of_pixels_global) - column(disc.body_pixel_offset))
+                / column(disc.nb_body_pixels), 0.0, np.nextafter(1.0, 0.0))             # fractions of the body
+    if callable(geometry):
+        return (np.asarray(geometry(s), dtype=float) > 0.5).astype(float)
+    return (geometry_library.get(geometry, s, **(geometry_parameters or {})) > 0.5).astype(float)
+
+
+# ---------------------------------------------------------------------------
+# Geometry from an image (a micrograph, a CT slice, a segmentation)
+# ---------------------------------------------------------------------------
+def otsu_threshold(image, nb_bins=256):
+    """Otsu's threshold of a grayscale image: the gray value ``t`` that splits the pixels into the two classes
+    below and above it with the largest between-class variance ::
+
+        sigma_B^2(t) = w_0(t) w_1(t) (mu_0(t) - mu_1(t))^2
+
+    (``w``: the fraction of pixels of a class, ``mu``: its mean gray value), equivalently the smallest variance
+    within the classes. Computed on a histogram of ``nb_bins`` bins; if several splits are equally good (e.g. an
+    image of two values), the middle of them."""
+    values = np.asarray(image, dtype=float).ravel()
+    counts, edges = np.histogram(values, bins=nb_bins)
+    centres = 0.5 * (edges[1:] + edges[:-1])
+    w_0 = np.cumsum(counts)                                # pixels in the bins 0..k (class 0) ...
+    w_1 = values.size - w_0                                # ... and above
+    sum_0 = np.cumsum(counts * centres)
+    mu_0 = sum_0 / np.maximum(w_0, 1)
+    mu_1 = (sum_0[-1] - sum_0) / np.maximum(w_1, 1)
+    between = w_0 * w_1 * (mu_0 - mu_1) ** 2
+    best = np.flatnonzero(between >= between.max() * (1 - 1e-12))
+    return 0.5 * (edges[best[0] + 1] + edges[best[-1] + 1])     # the upper edge of bin k splits k and k + 1
+
+
+def image_geometry(image, threshold=None, periodic=True):
+    """A geometry from an image, ``phase(points)`` for :func:`zecevic`, :func:`snap`, :func:`pixel_phase` and
+    :func:`adapt_grid`: phase 1 where the image is above ``threshold``, 0 below.
+
+    Parameters
+    ----------
+    image : array [nx, ny]
+        Gray values or a segmentation (e.g. 0 / 1). Pixel ``(i, j)`` is the i-th along x and the j-th along y (the
+        layout of muFFTTO; an image file read with matplotlib, rows from the top, is ``image[::-1].T``). It covers the
+        unit cell (the body for a body with faces). For phase 1 in the dark regions pass ``-image``.
+    threshold : float, optional
+        Default: Otsu's threshold (:func:`otsu_threshold`).
+    periodic : bool
+        The image wraps around (a periodic microstructure); else its outer pixels extend beyond it (a body).
+
+    The image is interpolated bilinearly between its pixel centres, so the interface is the contour line of the
+    image at the threshold: smoother than its pixel staircase, resolved to the pixels of the image, which should be
+    finer than the grid.
+    """
+    image = np.asarray(image, dtype=float)
+    if image.ndim != 2:
+        raise ValueError(f'image_geometry: a 2D image [nx, ny] is needed, got the shape {image.shape}')
+    threshold = otsu_threshold(image) if threshold is None else float(threshold)
+    n = image.shape
+
+    def index(i, axis):
+        return i % n[axis] if periodic else np.clip(i, 0, n[axis] - 1)
+
+    def phase(points):                                    # points [2, ...] in the unit cell
+        u = [np.asarray(points[axis]) * n[axis] - 0.5 for axis in range(2)]   # in pixels, from the first centre
+        i = [np.floor(u[axis]).astype(int) for axis in range(2)]
+        a = [u[axis] - i[axis] for axis in range(2)]
+        value = 0.0
+        for di in (0, 1):
+            for dj in (0, 1):
+                weight = (a[0] if di else 1 - a[0]) * (a[1] if dj else 1 - a[1])
+                value = value + weight * image[index(i[0] + di, 0), index(i[1] + dj, 1)]
+        return (value > threshold).astype(float)
+
+    phase.threshold = threshold
+    return phase
+
+
+# ---------------------------------------------------------------------------
+# Shared by zecevic and snap
+# ---------------------------------------------------------------------------
 def _body_geometry_and_constraints(discretization, geometry, geometry_parameters, boundary):
     """For a body with faces: the geometry on the unit cell of the whole grid from the geometry on the body (outside
     the body the phase of its nearest point, so that the faces are not interfaces), and the fixed components of the
@@ -661,7 +877,23 @@ def _body_geometry_and_constraints(discretization, geometry, geometry_parameters
     return on_body, None, fixed
 
 
-def _vertex_coordinates(discretization, geometry, method, geometry_parameters, options, boundary='sliding'):
+def _cache_file(cache, discretization, method, geometry, parameters, boundary, grading, options):
+    """The file of the grid in the folder ``cache``: named by a hash of the parameters and of the geometry sampled
+    where the method samples it (the pixels of the signed-distance image), so that a callable geometry is recognized
+    by what it is, not by its name."""
+    nb_pixels = tuple(discretization.nb_of_pixels_global)
+    cell, _, fine = _unit_cell(nb_pixels, None, options.get('fine'))
+    centres = [(np.arange(int(round(length * fine))) + 0.5) / fine for length in cell]
+    sample = _indicator(geometry, np.array(np.meshgrid(*centres, indexing='ij')), parameters or {}, cell) > 0.5
+    text = repr((method, nb_pixels, tuple(np.asarray(discretization.domain_size, dtype=float)),
+                 discretization.body_pixel_offset, boundary, grading,
+                 sorted((key, value) for key, value in options.items() if key != 'verbose')))
+    key = hashlib.sha1(text.encode() + np.packbits(sample).tobytes()).hexdigest()[:16]
+    return os.path.join(cache, f'{method}_{nb_pixels[0]}x{nb_pixels[1]}_{key}.npz')
+
+
+def _vertex_coordinates(discretization, geometry, method, geometry_parameters, options, boundary='sliding',
+                        grading=None, cache=None):
     if discretization.domain_dimension != 2:
         raise NotImplementedError(f'grid_adaptation.{method}: 2D only')
     result = None
@@ -669,12 +901,31 @@ def _vertex_coordinates(discretization, geometry, method, geometry_parameters, o
         nb_pixels = tuple(discretization.nb_of_pixels_global)
         geometry_on_cell, parameters, fixed = _body_geometry_and_constraints(discretization, geometry,
                                                                              geometry_parameters, boundary)
-        d_g, phase, _ = adapt_grid(nb_pixels, geometry_on_cell, method=method, geometry_parameters=parameters,
-                                   fixed_components=fixed, **options)
-        cell = np.reshape(np.asarray(nb_pixels) / max(nb_pixels), (2, 1, 1))   # the cell of adapt_grid
-        X = np.indices(nb_pixels) / np.reshape(nb_pixels, (2, 1, 1)) * cell
-        L = np.reshape(np.asarray(discretization.domain_size, dtype=float), (2, 1, 1)) / cell
-        result = ((X + d_g) * L, phase)                 # stretched to the cell of the discretization
+        grade = None
+        if grading is not None:                        # fit in the graded coordinates: the geometry pulled back
+            grade = _graded_cell_map(discretization, **grading)
+            physical_geometry, physical_parameters = geometry_on_cell, parameters or {}
+
+            def geometry_on_cell(t):
+                return _indicator(physical_geometry, grade(t), physical_parameters)
+
+            parameters = None
+        file = None if cache is None else _cache_file(cache, discretization, method, geometry_on_cell, parameters,
+                                                      boundary, grading, options)
+        if file is not None and os.path.exists(file):
+            with np.load(file) as stored:
+                result = (stored['x'], stored['phase'])
+        else:
+            d_g, phase, _ = adapt_grid(nb_pixels, geometry_on_cell, method=method, geometry_parameters=parameters,
+                                       fixed_components=fixed, **options)
+            cell = np.reshape(np.asarray(nb_pixels) / max(nb_pixels), (2, 1, 1))   # the cell of adapt_grid
+            t = (np.indices(nb_pixels) / np.reshape(nb_pixels, (2, 1, 1)) * cell + d_g) / cell  # fractions of the cell
+            if grade is not None:
+                t = grade(t)
+            result = (t * np.reshape(np.asarray(discretization.domain_size, dtype=float), (2, 1, 1)), phase)
+            if file is not None:
+                os.makedirs(cache, exist_ok=True)
+                np.savez(file, x=result[0], phase=result[1])
     return discretization.communicator.bcast(result, root=0)
 
 
@@ -699,15 +950,21 @@ def grid_quality(d_g, phase, geometry, geometry_parameters=None, interface=None,
 
 
 def plot_grid(ax, d_g, phase, color_solid=(0.35, 0.35, 0.35), color_medium=(0.75, 0.87, 1.0), linewidth=0.2,
-              cell=None):
+              cell=None, periodic_copies=False):
     """Draw the elements of the grid X + d_g coloured by phase (periodic corners added); ``cell`` as for
-    :func:`adapt_grid`."""
+    :func:`adapt_grid`. ``periodic_copies``: also draw the periodic images of the grid next to it and show the cell
+    only (for a grid whose vertices left the cell, e.g. a graded grid)."""
     from matplotlib.colors import ListedColormap
     nx, ny = d_g.shape[1:]
     cell, h, _ = _unit_cell((nx, ny), cell)
     i, j = np.meshgrid(np.arange(nx + 1), np.arange(ny + 1), indexing='ij')
     x = i * h + d_g[0][i % nx, j % ny]
     y = j * h + d_g[1][i % nx, j % ny]
-    ax.pcolormesh(x, y, phase, cmap=ListedColormap([color_medium, color_solid]), vmin=0, vmax=1,
-                  edgecolors='k', linewidth=linewidth, shading='flat')
+    shifts = itertools.product((-1, 0, 1), repeat=2) if periodic_copies else [(0, 0)]
+    for a, b in shifts:
+        ax.pcolormesh(x + a * cell[0], y + b * cell[1], phase, cmap=ListedColormap([color_medium, color_solid]),
+                      vmin=0, vmax=1, edgecolors='k', linewidth=linewidth, shading='flat')
+    if periodic_copies:
+        ax.set_xlim(0, cell[0])
+        ax.set_ylim(0, cell[1])
     ax.set_aspect('equal')

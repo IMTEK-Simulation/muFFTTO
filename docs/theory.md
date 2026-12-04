@@ -1080,20 +1080,45 @@ Conventions:
 
 ### 8.4 Adaptation methods
 
-An adaptation method is any function that returns the vertex coordinates (and,
-if it decides the phases, the phase of every pixel); the library only needs
-`x`. Two methods take a discretization and return `x, phase` directly
-(`muFFTTO/grid_adaptation.py`, 2D, grids of square pixels, also rectangular;
-computed on MPI rank 0 and broadcast):
+An adaptation method is a function of the discretization that returns the
+vertex coordinates `x` (and, if it decides them, the phase of every pixel);
+the library only needs `x`. The methods of `muFFTTO/grid_adaptation.py`:
 
-* `grid_adaptation.zecevic(disc, geometry)`: spring-based conformal grid
-  (Zecevic, Lebensohn & Capolungo). Every pixel keeps the phase of its centre;
-  the nodes on the staircase boundary move onto the interface, the interior
-  relaxes with springs $k/(\mathrm{dist}+a)^b$, and moves that would make
-  $J$ at a Gauss point smaller than `min_jacobian` are undone.
-* `grid_adaptation.snap(disc, geometry)`: nodes snapped onto the interface
-  along the grid edges, Laplace relaxation of the rest; cheaper, but elements
-  crossed diagonally by the interface stay cut.
+| method | what it does | dim |
+|---|---|---|
+| `zecevic(disc, geometry)` | interface-fitted grid (springs, Zecevic et al.) | 2D |
+| `snap(disc, geometry)` | nodes snapped onto the interface along the grid edges | 2D |
+| `graded(disc, focus, strength)` | nodes clustered towards a point, a line or a plane | 2D, 3D |
+| `zecevic(disc, geometry, grading=...)` | graded and fitted | 2D |
+| `image_geometry(image)` | a geometry from an image (Otsu's threshold), for the methods above | 2D |
+| `pixel_phase(disc, geometry, x)` | the phase at the pixel centres of any grid (graded, regular) | 2D, 3D |
+
+**Interface-fitted grids** (`zecevic`, `snap`; computed on MPI rank 0 and
+broadcast). `geometry` is a name of `muFFTTO.geometry` or a function
+`phase(points)` returning 0 / 1 on the unit cell, stretched to the cell.
+
+* `zecevic`: every pixel keeps the phase of its centre on the regular grid;
+  the nodes of the staircase boundary between the phases move onto the
+  interface (springs along the boundary chains distribute them evenly, then a
+  projection), and the interior nodes follow by weighted springs
+  $k = 1/(\mathrm{dist}+a)^b$, $\mathrm{dist}$ the grid distance to the
+  boundary. The springs act on the node *displacement*,
+  $\sum_k k_k\,(d_k - d) = 0$, so the regular grid is their equilibrium and
+  only the moves of the boundary spread into the interior. (Springs on the
+  positions, $\sum_k k_k\,(x_k - x) = 0$, pull the whole grid towards the
+  stiff springs at the interface when $k$ varies; the grid is then so
+  compressed there that most interface nodes cannot reach the interface
+  without an invalid element.) A move that would make $J$ at a Gauss point
+  smaller than `min_jacobian` is undone. No pixel changes its phase, so no
+  element is cut by the interface (up to its curvature within an element):
+  on a circle the misassigned area falls as $O(h^2)$, and the effective
+  bulk modulus of Hashin's coated cylinder converges as $O(h^2)$ instead of
+  $O(h)$ on the regular grid
+  (`examples/grid_adaptation/example_2D_adapted_grid_hashin.py`).
+* `snap`: detected corners get the nearest node, every grid edge crossed by
+  the interface moves its closer end onto the crossing, Laplace relaxation of
+  the rest; the phase of an element is the majority of its area. Cheaper, but
+  elements crossed diagonally by the interface stay cut.
 
 On a body with faces (§9) both take the geometry on the body (its unit cell,
 stretched to the body), keep the void frame where it is, and let the nodes of
@@ -1103,21 +1128,46 @@ body the geometry takes the phase of the nearest body point, so the faces are
 not interfaces. Internally these are fixed components of the node
 displacement (`adapt_grid(..., fixed_components=...)`).
 
-Older modules produce nodal coordinates in their own layouts; their
-difference from the regular coordinates is the grid displacement:
+`cache=folder` stores the grid and reads it again on a later call with the
+same parameters. The file name is a hash of the parameters and of the
+geometry sampled on the image the method uses, so a function `phase(points)`
+is recognized by what it returns, not by its name.
 
-* `muFFTTO/grid_adaptation_methods_Zecevic.py` (periodic, one circular
-  inclusion, layout `P[xy, i, j]`): `adapt_grid_to_circle` (cell labels at
-  the cell centres, radial snap of the interface nodes, weighted spring
-  relaxation of the others).
-* `muFFTTO/grid_adaptation_methods_Zecevic_arbitrary.py`: image-driven
-  version for arbitrary microstructures (`adapt_grid_to_arbitrary_shape`:
-  edges and phases of a fine image from `muFFTTO/otsu.py`, interface nodes
-  projected onto the nearest edge, spring relaxation, majority-vote labels on
-  the final grid), layout `P[xy, i, j]` as above.
-* `muFFTTO/analytical_grid_adaptation.py`: a non-periodic reference
-  implementation on $[-L,L]^2$ with a fixed outer boundary, layout
-  `P[i, j, xy]`.
+**Graded grids** (`graded`, 2D and 3D, the same on every MPI rank). Every axis
+with a focus is graded on its own, a separable map, so grid lines, faces and
+planes of nodes stay planar. With $s$ the fraction of the axis (of the body on
+an axis with faces), $c$ the focus and $\alpha$ the strength
+(`graded_axis`):
+
+* a periodic axis: $g(s) = s - \frac{\alpha}{2\pi}\sin\big(2\pi(s-c)\big)$,
+  spacing $g' = 1 - \alpha\cos\big(2\pi(s-c)\big)$;
+* an axis with faces: two half cosines that meet at the focus,
+  $g(s) = s + \frac{\alpha c}{\pi}\sin\frac{\pi s}{c}$ for $s \le c$ and
+  $g(s) = s - \frac{\alpha(1-c)}{\pi}\sin\frac{\pi(s-c)}{1-c}$ for $s \ge c$,
+  so that $g(0)=0$, $g(1)=1$ (the faces stay) and $g'$, $g''$ are continuous
+  at the focus.
+
+In both, $g(c) = c$ and the spacing is $(1-\alpha)h$ at the focus and
+$(1+\alpha)h$ farthest from it (half a period away, or at the faces);
+$g' \ge 1-\alpha > 0$ keeps the grid valid. A focus on a face refines only
+that face. The notched plate of the fracture examples is $c = 1/2$,
+$\alpha = 3/4$ on y.
+
+**Graded and fitted** (`zecevic(..., grading={'focus': ..., 'strength': ...})`,
+also `snap`). With $\varphi_g$ the graded map, the interface is fitted on the
+regular grid to the geometry pulled back by the grading,
+$\mathrm{phase}(\varphi_g(X))$, and the fitted grid is then graded,
+$x = \varphi_g(X + d_{\rm fit})$. A node on the pulled-back interface lands on
+the interface, and $J = J_g\,J_{\rm fit} > 0$.
+
+**A geometry from an image** (`image_geometry(image, threshold=None)`):
+phase 1 where the image, interpolated bilinearly between its pixel centres, is
+above the threshold, by default Otsu's (`otsu_threshold`: the split of the
+gray values into two classes with the largest between-class variance
+$w_0 w_1 (\mu_0-\mu_1)^2$). The interface is the contour line of the image,
+resolved to its pixels; the image should be finer than the grid. Two phases
+only. Layout `image[i, j]`, i along x (an image read with matplotlib is
+`image[::-1].T`).
 
 **A new method** needs no change of the library. It is a function that
 returns
@@ -1125,15 +1175,20 @@ returns
 * `x`: the vertex coordinates `[dim, Nx, Ny(, Nz)]` of the whole grid, vertex
   $(i, j)$ being the lower-left corner of pixel $(i, j)$, with $x - X$
   periodic, the same array on every MPI rank (compute it on rank 0 and
-  broadcast it, as `zecevic` and `snap` do);
+  broadcast it, as `zecevic` and `snap` do, or compute the same on every rank,
+  as `graded`);
 * optionally `phase` `[Nx, Ny(, Nz)]`, the phase of every pixel on the new
   grid, if the method decides it.
 
 By convention it takes the discretization first, `method(disc, geometry,
-**options) -> x, phase`, so it knows the grid size and the cell.
+**options) -> x, phase`, so it knows the grid size and the cell. An analytic
+map is one line, `x = phi(disc.grid.regular_vertex_coordinates())`.
 `set_grid_deformation(x, phase)` checks the shapes and $J > 0$.
 
-Examples (`examples/grid_adaptation/`): `example_2D_adapted_grid_elasticity.py`
+Examples (`examples/grid_adaptation/`): `example_2D_adaptation_methods.py`
+(all methods on a microstructure from an image),
+`example_2D_adapted_grid_hashin.py` (convergence of the effective bulk modulus
+on regular and fitted grids), `example_2D_adapted_grid_elasticity.py`
 (circle inclusion, one discretization adapted with `zecevic` and `snap`,
 compared with a fine regular grid),
 `example_2D_homogenization_{conductivity,elasticity}_transformed_grid.py`

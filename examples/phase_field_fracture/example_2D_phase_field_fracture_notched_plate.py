@@ -32,7 +32,8 @@ the pixels are h = 1/N; the adapted grid (the same number of nodes) moves the ro
 
     y = s - alpha / (2 pi) sin(2 pi (s - 1/2)),    s in [0, 1] the regular row,  alpha = 3/4,
 
-so the rows are h/4 apart at the crack (and the notch is h/4 thick) and 7h/4 at the grips; the faces stay planar.
+so the rows are h/4 apart at the crack (and the notch is h/4 thick) and 7h/4 at the grips; the faces stay planar
+(``grid_adaptation.graded(disc, focus=(None, 1/2), strength=alpha)``: y graded towards the middle of the plate).
 
 Check: Griffith. A crack of length a in a plate held by its grips starts to grow when the energy release rate
 G = F^2 / 2 dC/da reaches the toughness, C(a) = delta / F the compliance. The script computes C(a) by elastic solves
@@ -62,7 +63,8 @@ import time
 
 import numpy as np
 
-from muFFTTO import constraints, domain, material_models, phase_field_fracture, preconditioners, solvers
+from muFFTTO import constraints, domain, grid_adaptation, material_models, phase_field_fracture, preconditioners
+from muFFTTO import solvers
 from muFFTTO.material_data import ScaledMaterial
 from muFFTTO.tensor_operations import to_host
 
@@ -90,16 +92,6 @@ plate_damage = domain.Domain([side, side], 'conductivity', void_thickness=side /
                              boundaries={'bottom': 'free', 'top': 'free', 'left': 'free', 'right': 'free'})  # same grid
 
 
-def graded_vertices(disc):
-    """The rows of the plate moved towards the crack path y = 1/2; the faces and the frame stay where they are."""
-    X = disc.grid.regular_vertex_coordinates()
-    x = X.copy()
-    s = (X[1] - disc.body_origin[1]) / side                     # 0 at the bottom face, 1 at the top face
-    graded = s - alpha / (2 * np.pi) * np.sin(2 * np.pi * (s - 0.5))
-    x[1] = np.where((s >= 0) & (s <= 1), disc.body_origin[1] + side * graded, X[1])
-    return x
-
-
 def material_pixels(disc, notch_pixels):
     """s(x) per pixel: the plate without the notch (the row below y = 1/2, from the left face)."""
     ix, iy = np.asarray(disc.fft.icoords)                       # global pixel indices of the local pixels
@@ -113,7 +105,7 @@ def fracture(grid):
     disc_d = domain.Discretization(plate_damage, nb_of_pixels_global=(N, N), element_type='bilinear_rectangle',
                                    grid=grid)
     if grid == 'adapted':
-        x = graded_vertices(disc_u)
+        x = grid_adaptation.graded(disc_u, focus=(None, 0.5), strength=alpha)   # rows towards the crack path
         disc_u.grid.set_grid_deformation(x)
         disc_d.grid.set_grid_deformation(x)
     comm, sum_all = disc_u.communicator, disc_u.mpi_reduction.sum

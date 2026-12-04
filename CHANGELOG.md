@@ -78,6 +78,28 @@ Unreleased
   - Tests in `test/test_grids.py` (Hessian, Laplacian, hourglass control, TO; 2 MPI ranks, GPU),
     `test_density_filter.py`, `test_error_bounds.py`, `test_sparse_assembly.py`.
 
+* Adapted grids, step A4: more adaptation methods in `muFFTTO/grid_adaptation.py` (`docs/theory.md` section 8.4).
+  - `graded(disc, focus, strength)`: a grid graded towards a point, a line or a plane (2D and 3D; a separable map,
+    spacing `(1 - strength) h` at the focus, faces and void frame of a body kept), the axis map `graded_axis`.
+  - `zecevic(..., grading={'focus': ..., 'strength': ...})` and `snap(...)`: graded and fitted (the fit in the
+    graded coordinates, then graded; the nodes stay on the interface).
+  - `image_geometry(image, threshold=None)` and `otsu_threshold(image)`: a geometry from a gray image (Otsu's
+    threshold, numpy only), for `zecevic`, `snap` and `pixel_phase`.
+  - `pixel_phase(disc, geometry, x=None)`: the phase at the pixel centres of any grid (graded, regular).
+  - `zecevic(..., cache=folder)`, `snap(...)`: the grid is stored and read again by a call with the same parameters
+    (keyed by a hash of the parameters and of the sampled geometry).
+  - `plot_grid(..., periodic_copies=True)`: the periodic images too, for grids whose vertices left the cell.
+  - Fixed `zecevic`: the interior springs acted on the node positions with varying stiffness, which pulled the whole
+    grid towards the interface (the regular grid was not their equilibrium); most interface nodes then could not
+    reach the interface without an invalid element (on a circle 20 of 104 at 64 x 64, min J = 0.01 h^2). They act on
+    the displacement now: every interface node on the interface, no cut element on a circle from 64 x 64, min J about
+    0.15 h^2, the misassigned area 10 to 100 times smaller. Grids of `zecevic` differ from before; `snap` is
+    unchanged (uniform springs).
+  - The notched-plate fracture example uses `grid_adaptation.graded` (the same grid).
+  - Examples `examples/grid_adaptation/example_2D_adaptation_methods.py` (all methods on a microstructure from an
+    image) and `example_2D_adapted_grid_hashin.py` (Hashin's coated cylinder: the effective bulk modulus converges
+    as O(h^2) on the fitted grid, O(h) on the regular grid); tests `test/test_grid_adaptation.py`.
+
 * Non-periodic boundary conditions, steps B1-B3 of the restructuring (`docs/theory.md` section 9).
   - New `domain.Domain(domain_size, problem_type, boundaries={face: kind}, void_thickness=t)`: a body whose faces
     are `'periodic'`, `'free'`, `'clamped'` or `'sliding'` (a face that is not given is periodic, or free opposite a

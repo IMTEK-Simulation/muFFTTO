@@ -103,8 +103,9 @@ the crack path,
 
 $$y = s - \frac{\alpha}{2\pi}\sin\big(2\pi(s - \tfrac12)\big),\qquad s\in[0,1],\ \alpha = \tfrac34,$$
 
-so the rows are $h/4$ apart at the crack and $7h/4$ at the grips. The faces stay planar, and both discretizations
-get the same vertices with `set_grid_deformation`.
+so the rows are $h/4$ apart at the crack and $7h/4$ at the grips
+(`grid_adaptation.graded(disc, focus=(None, 0.5), strength=alpha)`). The faces stay planar, and both
+discretizations get the same vertices with `set_grid_deformation`.
 
 **Check: Griffith.** A crack of length $a$ in a plate held by its grips grows when the energy release rate
 $G = \tfrac12 F^2\,\mathrm dC/\mathrm da$ reaches the toughness, with the compliance $C(a) = \delta/F$. The script
