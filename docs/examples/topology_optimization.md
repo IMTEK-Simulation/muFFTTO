@@ -388,7 +388,7 @@ set $\{0, 1/n, \dots, 1\}$. It is **serial only** (`assert MPI.COMM_WORLD.size =
 
 * **Discretization** (`:21, 25-26`): `trilinear_hexahedron_1Q` (8-node hexahedron, one
   Gauss point) on a 15x15x15 grid of the unit cube, giving $\eta = 1/15$. The one-point
-  rule is rank deficient (hourglass modes); see `discretization_library.py`.
+  rule is rank deficient (hourglass modes); see `elements.py`.
 * **Material**: contrast $10^{-3}$ (`:31`). The SIMP broadcast has one extra `np.newaxis`
   for $z$ (`:159-161`, `:483-489`).
 * **Load cases** (`:79-81`): only the three uniaxial strains

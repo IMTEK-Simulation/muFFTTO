@@ -356,7 +356,7 @@ functional.
 
 ### 4.2 Element library
 
-`muFFTTO/discretization_library.py` defines the elements. Each `Element`
+`muFFTTO/elements.py` defines the elements. Each `Element`
 factory writes `shape_functions(xi)` in `jax.numpy` and gets first and second
 derivatives by automatic differentiation. Every pixel is an affine image of
 the reference element with constant Jacobian `jacobian_of_pixel`, so the
@@ -373,7 +373,7 @@ operators are computed once for one pixel.
 | `trilinear_hexahedron` | 3 | Q1 hexahedron | 8 (2×2×2 Gauss) | 1 |
 | `trilinear_hexahedron_1Q` | 3 | Q1 hex, one-point (under-)integration | 1 | 1 |
 
-`get_shape_function_gradient_matrix(domain, element_type)` attaches the
+`attach_element(discretization, element_type)` attaches the
 element data to the `Discretization`:
 
 * `quadrature_weights` `(q,)`: **physical** weights that already include the

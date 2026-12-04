@@ -30,7 +30,8 @@ The returned operator arrays have the layout ``[d, (e,) q, n, i, j, (k)]``:
 * ``i, j, k`` : pixel offsets (0 or 1) in x, y, z. Entry ``[..., n, i, j, k]`` is
   the contribution of nodal DOF ``n`` of the pixel shifted by ``(i, j, k)``
   relative to the current pixel. These axes are interpreted literally as the
-  stencil shape by ``muGrid.GenericLinearOperator`` (see ``domain.py``).
+  stencil shape by ``muGrid.GenericLinearOperator`` (see :mod:`muFFTTO.discretization`). Never reorder
+  them: an offset ``(1, 0)`` means "+1 pixel in x, 0 in y".
 
 Supported element types (keys of ``_ELEMENT_FACTORIES``)
 -------------------------------------------------------
@@ -55,130 +56,33 @@ jax.config.update("jax_enable_x64", True)
 
 
 # ---------------------------------------------------------------------------
-# Shared helper for tensor construction
-# ---------------------------------------------------------------------------
-
-def _unflatten_node_axis_to_stencil(values_q_n_and_leading, node_layout, n_leading_dim_axes):
-    """
-    Transform a flat-node-indexed array into a stencil-layout array.
-
-    .. note::
-       Currently not called anywhere: the element factories now return shape
-       functions that already have the stencil layout ``(n_np, *offsets)``, so
-       ``Element._compute_*`` only move axes. The helper is kept for reference
-       and for elements that would return a flat node vector.
-
-    This helper replaces the duplicated reshape/moveaxis/expand_dims blocks that appear
-    when building B_grad, H_hess, and N tensors from flat per-quadrature-point node vectors.
-    The transformation preserves a critical invariant: the trailing `*node_layout` axes are
-    not an arbitrary flattening — they are literal per-spatial-dimension multi-indices that
-    two independent downstream code paths both depend on:
-
-    1. muGrid.GenericLinearOperator (muFFTTO/domain.py:137,140) treats these axes directly
-       as the stencil_shape of an FFT-convolution kernel, where axis k has size node_layout[k]
-       and represents a pixel offset of 0..node_layout[k]-1 in direction k.
-
-    2. Hand-written code in domain.py (e.g. evaluate_field_at_quad_points)
-       iterates `for pixel_node in np.ndindex(*node_layout)` and uses the SAME tuple both to
-       index these tensors' trailing axes AND as a literal shift vector for FFT rolling.
-       A node at multi-index (1,0) must mean "+1 pixel in direction 0, +0 elsewhere".
-
-    Consequence: never reorder these axes, never replace the Fortran flat-index convention
-    without also updating every shape_functions implementation, and never treat node_layout
-    as "just an arbitrary flattening of n_nodes".
-
-    Parameters
-    ----------
-    values_q_n_and_leading : ndarray, shape (n_qp, n_nodes, *([dim]*n_leading_dim_axes))
-        The input array with axes: quadrature point (q), flat node index (n, following
-        Fortran order over node_layout), and zero or more trailing physical-direction axes
-        (e.g., d for gradients, d,e for Hessians).
-
-    node_layout : tuple of int, shape (dim,)
-        Number of nodes per spatial direction (e.g., (2,2) for Q1-2D, would be (3,3) for Q2-2D).
-        The flat node index is related to the multi-index via np.ravel_multi_index(..., order='F').
-
-    n_leading_dim_axes : int, in {0, 1, 2}
-        Number of trailing physical-direction axes: 0 for shape-function values (N),
-        1 for gradients (B), 2 for Hessians (H).
-
-    Returns
-    -------
-    ndarray, shape (*([dim]*n_leading_dim_axes), n_qp, 1, *node_layout)
-        Physical-direction axes (if any) moved to the front in their original relative order,
-        followed by the quadrature point axis (q), followed by a size-1 "unique nodes per pixel"
-        axis, followed by the node axis unraveled into node_layout multi-index axes.
-
-    Raises
-    ------
-    AssertionError
-        If ``n_nodes != prod(node_layout)`` or the input has the wrong number of axes.
-    """
-    n_qp = values_q_n_and_leading.shape[0]
-    n_nodes = values_q_n_and_leading.shape[1]
-
-    # Sanity checks (never trip on correct input, safe to leave in)
-    assert n_nodes == np.prod(node_layout), (
-        f'Flat node axis size {n_nodes} != prod(node_layout)={np.prod(node_layout)}; '
-        f'check that shape_functions returns correct number of nodes.'
-    )
-    assert values_q_n_and_leading.ndim == 2 + n_leading_dim_axes, (
-        f'Input shape {values_q_n_and_leading.shape} incompatible with n_leading_dim_axes={n_leading_dim_axes}'
-    )
-
-    # Reshape the flat node axis into node_layout, using Fortran order.
-    # This unravels axis 1 into dim new axes, leaving axis 0 (q) and trailing axes untouched.
-    reshaped = values_q_n_and_leading.reshape(
-        n_qp, *node_layout, *values_q_n_and_leading.shape[2:], order='F'
-    )
-
-    # Move trailing physical-direction axes to the front (no-op when n_leading_dim_axes==0).
-    if n_leading_dim_axes > 0:
-        reshaped = np.moveaxis(
-            reshaped,
-            source=list(range(-n_leading_dim_axes, 0)),
-            destination=list(range(n_leading_dim_axes))
-        )
-
-    # Insert a size-1 axis for "nb_unique_nodes_per_pixel" right after the q axis.
-    result = np.expand_dims(reshaped, axis=n_leading_dim_axes + 1)
-
-    return result
-
-
-# ---------------------------------------------------------------------------
 # Integration with the existing discretization API
 # ---------------------------------------------------------------------------
 
-# Maps the public element-type string (as passed to Discretization / domain) to a
-# factory building the corresponding `Element` from the pixel size of the domain.
+# Maps the element-type string passed to Discretization to a factory building the `Element` from the pixel size of
+# the discretization.
 _ELEMENT_FACTORIES = {
-    'linear_1D': lambda domain: Element.linear_1d(domain.pixel_size),
-    'quadratic_1D': lambda domain: Element.quadratic_1D(domain.pixel_size),
-    'bilinear_rectangle': lambda domain: Element.bilinear_quad(domain.pixel_size),
-    'biquadratic_rectangle': lambda domain: Element.biquadratic_quad(domain.pixel_size),
-    'trilinear_hexahedron': lambda domain: Element.trilinear_hex(domain.pixel_size),
-    'trilinear_hexahedron_1Q': lambda domain: Element.trilinear_hex_1Q(domain.pixel_size),
+    'linear_1D': lambda discretization: Element.linear_1d(discretization.pixel_size),
+    'quadratic_1D': lambda discretization: Element.quadratic_1D(discretization.pixel_size),
+    'bilinear_rectangle': lambda discretization: Element.bilinear_quad(discretization.pixel_size),
+    'biquadratic_rectangle': lambda discretization: Element.biquadratic_quad(discretization.pixel_size),
+    'trilinear_hexahedron': lambda discretization: Element.trilinear_hex(discretization.pixel_size),
+    'trilinear_hexahedron_1Q': lambda discretization: Element.trilinear_hex_1Q(discretization.pixel_size),
     # the same one-point element; Discretization adds the hourglass control (muFFTTO.hourglass_control)
-    'trilinear_hexahedron_1Q_hg': lambda domain: Element.trilinear_hex_1Q(domain.pixel_size),
-    'linear_triangles': lambda domain: Element.linear_triangle(domain.pixel_size),
-    'linear_triangles_tilled': lambda domain: Element.linear_triangle_tilled(domain.pixel_size),
+    'trilinear_hexahedron_1Q_hg': lambda discretization: Element.trilinear_hex_1Q(discretization.pixel_size),
+    'linear_triangles': lambda discretization: Element.linear_triangle(discretization.pixel_size),
+    'linear_triangles_tilled': lambda discretization: Element.linear_triangle_tilled(discretization.pixel_size),
 }
 
 
-def get_shape_function_gradient_matrix(domain, element_type):
+def attach_element(discretization, element_type):
     """
-    Compute and attach FEM element data to `domain`.
-    Drop-in replacement for discretization_library.get_shape_function_gradient_matrix.
-
-    Builds the reference :class:`Element` for ``element_type`` using
-    ``domain.pixel_size`` and copies its quadrature data and stencil operators
-    onto ``domain`` as attributes. Nothing is returned; ``domain`` is modified
-    in place.
+    Build the reference :class:`Element` for ``element_type`` from ``discretization.pixel_size`` and copy its
+    quadrature data and stencil operators onto ``discretization`` as attributes. Nothing is returned.
 
     Parameters
     ----------
-    domain : object (typically ``muFFTTO.discretization.Discretization``)
+    discretization : object (typically ``muFFTTO.discretization.Discretization``)
         Must provide ``pixel_size`` (array-like, shape (dim,)), the physical size
         of one pixel/voxel.
     element_type : str
@@ -194,7 +98,7 @@ def get_shape_function_gradient_matrix(domain, element_type):
 
     Notes
     -----
-    Attributes set on ``domain``:
+    Attributes set on ``discretization``:
 
     * ``quad_points_coord`` (dim, n_qp): physical quadrature point coordinates
       within one pixel, measured from the pixel's lower-left corner.
@@ -214,25 +118,22 @@ def get_shape_function_gradient_matrix(domain, element_type):
     if element_type not in _ELEMENT_FACTORIES:
         raise ValueError(f'Element type {element_type} is not implemented')
 
-    element = _ELEMENT_FACTORIES[element_type](domain)
+    element = _ELEMENT_FACTORIES[element_type](discretization)
 
-    domain.quad_points_coord = element.quad_points_coord_physical
-    domain.quad_points_coord_parametric = element.quad_points_coord_parametric
-    domain.quadrature_weights = element.quadrature_weights
-    domain.nb_quad_points_per_pixel = element.quadrature_weights.shape[0]
-    # this does not mean corners of rectangle. This means uniques nodes associated with each pixel.
-    # typically, this is 1
-    domain.nb_nodes_per_pixel = element.nb_nodes_per_pixel
-    # nb_nodes_per_pixel is the size of the 'n' axis in N/B/H tensors: 1 for linear elements,
-    # 2 for quadratic_1D, 4 for biquadratic_rectangle (Q9). domain.py uses it to size nodal fields.
-    # domain.N_basis_interpolator_array = element.N_basis_interpolator_array
-    domain.jacobian_of_pixel = element.jacobian_of_pixel
+    discretization.quad_points_coord = element.quad_points_coord_physical
+    discretization.quad_points_coord_parametric = element.quad_points_coord_parametric
+    discretization.quadrature_weights = element.quadrature_weights
+    discretization.nb_quad_points_per_pixel = element.quadrature_weights.shape[0]
+    # the unique nodes owned by one pixel (not the corners of the pixel): the size of the 'n' axis of N/B/H, 1 for
+    # linear elements, 2 for quadratic_1D, 4 for biquadratic_rectangle (Q9); it sizes the nodal fields
+    discretization.nb_nodes_per_pixel = element.nb_nodes_per_pixel
+    discretization.jacobian_of_pixel = element.jacobian_of_pixel
 
-    domain.N_at_quad_points_dqnijk = element.N_at_quad_points_dqnijk
-    domain.B_grad_at_pixel_dqnijk = element.B_grad_at_pixel_dqnijk
+    discretization.N_at_quad_points_dqnijk = element.N_at_quad_points_dqnijk
+    discretization.B_grad_at_pixel_dqnijk = element.B_grad_at_pixel_dqnijk
 
-    domain.H_hess_at_pixel_deqnijk = element.H_hess_at_pixel_deqnijk
-    domain.L_laplace_at_pixel_eqnijk = element.L_laplace_at_pixel_eqnijk
+    discretization.H_hess_at_pixel_deqnijk = element.H_hess_at_pixel_deqnijk
+    discretization.L_laplace_at_pixel_eqnijk = element.L_laplace_at_pixel_eqnijk
 
 
 # ---------------------------------------------------------------------------
@@ -343,9 +244,6 @@ class Element:
         # Store node_layout: geometry of nodes per pixel per spatial direction
         self.node_layout = tuple(node_layout) if node_layout is not None else tuple([2] * self.dim)
 
-        # Create N_basis_interpolator_array: callable for each node position
-        # self.N_basis_interpolator_array = self._make_shape_function_array()
-
         self._compute_element_matrices(
             shape_functions=shape_functions,
             quadrature_points=quadrature_points_qd,
@@ -362,46 +260,6 @@ class Element:
             jacobian_inv_per_quadrature_point=jacobian_inv_per_quadrature_point_qij,
         )
 
-
-    def _make_shape_function_array(self):
-        """
-        Create an array of callables for each node position, indexed by spatial multi-index.
-
-        Each callable re-evaluates shape_functions at given parametric coordinates
-        (unavoidable: the external contract requires each entry to be independent),
-        but extracts its value by precomputed flat index rather than reshaping the
-        entire vector on every call. This is mathematically equivalent to
-        N.reshape(node_layout, order='F')[node_position] but more efficient and clearer.
-
-        Returns
-        -------
-        ndarray of object, shape node_layout
-            ``result[node_position](*xi)`` returns the value of that node's shape
-            function at parametric point ``xi``.
-
-        Notes
-        -----
-        Currently unused (its call in ``__init__`` is commented out). It assumes
-        ``shape_functions`` returns a FLAT node vector; with the current
-        stencil-shaped output ``(n_np, *offsets)``, ``N[flat_index]`` would index
-        the ``n_np`` axis instead, so it would need updating before reuse.
-        """
-        result = np.empty(self.node_layout, dtype=object)
-
-        for node_position in np.ndindex(self.node_layout):
-            # Precompute the flat index for this node position (Fortran order),
-            # then use it to extract the value directly instead of reshaping.
-            flat_index = np.ravel_multi_index(node_position, self.node_layout, order='F')
-
-            def evaluator(*coords, flat_index=flat_index):
-                # Must match the Fortran node-flattening convention shape_functions uses
-                xi = np.array(coords)
-                N = np.array(self.shape_functions(jnp.array(xi)))
-                return N[flat_index]
-
-            result[node_position] = evaluator
-
-        return result
 
     def _compute_element_matrices(self,
                                   shape_functions,
@@ -474,29 +332,11 @@ class Element:
             f'implies {np.prod(self.node_layout)}; a future Q2/Q3 element must pass a matching node_layout.'
         )
 
-        # --- Build B_grad_at_pixel_dqnijk : (dim, n_qp, n_np, *offsets) ---
-        # Trailing axes are literal per-direction pixel offsets — see _unflatten_node_axis_to_stencil docstring
-        # Legacy/alternative implementation kept for reference:
-        # self.B_grad_at_pixel_dqnijk =dN_dxi_at_quadrature_points_qnijkd
-
-        # dN_dx_at_quadrature_points_dqnijk=np.swapaxes(dN_dx_at_quadrature_points_qnijkd, -1, 0)
-
-        # Move the last axis (d) to the front
-        dN_dx_at_quadrature_points_dqnijk = np.moveaxis(dN_dx_at_quadrature_points_qnijkd, -1, 0)
-        # Result: (d, q, n, i, j, k)
-        self.B_grad_at_pixel_dqnijk = dN_dx_at_quadrature_points_dqnijk  # np.expand_dims(dN_dx_at_quadrature_points_dqnijk, axis=2)
-
-        # unflatten_node_axis_to_stencil(
-        #   dN_dx_at_quadrature_points, self.node_layout, n_leading_dim_axes=1)
-
-        # --- Build N_at_quad_points_dqnijk : (1, n_qp, n_np, *offsets) ---
-        # (the helper is no longer used; shape_functions already returns the stencil layout)
-        # Helper produces (n_qp, 1, *node_layout) for n_leading_dim_axes=0. The leading size-1 axis
-        # (nb_output_components=1) is added explicitly here, not by the helper, because N always has
-        # # exactly one output component (unlike B/H), so this axis is not a "moved" physical-direction axis.
-        # N = _unflatten_node_axis_to_stencil(
-        # add dummy dimension in the beginning.
-        self.N_at_quad_points_dqnijk = np.expand_dims(N_at_quadrature_points_qnijk, axis=0)  #
+        # B[d, q, n, i, j, (k)]: the derivative direction moves to the front; the trailing axes stay the literal pixel
+        # offsets of the stencil (module docstring)
+        self.B_grad_at_pixel_dqnijk = np.moveaxis(dN_dx_at_quadrature_points_qnijkd, -1, 0)
+        # N[0, q, n, i, j, (k)]: a leading size-1 axis for the single output component of the interpolation
+        self.N_at_quad_points_dqnijk = np.expand_dims(N_at_quadrature_points_qnijk, axis=0)
 
     def _compute_hessian_matrices(self,
                                   shape_functions,
@@ -580,7 +420,7 @@ class Element:
         )  # (n_qp, n_np, *offsets, dim, dim)
 
         # --- Build H_hess_at_pixel_deqnijk : (dim, dim, n_qp, n_np, *offsets) ---
-        # Trailing axes are literal per-direction pixel offsets — see _unflatten_node_axis_to_stencil docstring
+        # the trailing axes are the literal pixel offsets of the stencil (module docstring)
         d2N_dx2_at_quadrature_points_abqnijk = np.moveaxis(
             d2N_dx2_at_quadrature_points_qnijkab,
             (-2, -1),  # source axes: a and b (positions -2 and -1)
@@ -698,8 +538,7 @@ class Element:
                 'second-derivative penalty.',
                 RuntimeWarning, stacklevel=2)
 
-        # Trailing axes are literal per-direction pixel offsets
-        # -- see _unflatten_node_axis_to_stencil docstring
+        # the trailing axes are the literal pixel offsets of the stencil (module docstring)
         self.L_laplace_at_pixel_eqnijk = lapN_at_quadrature_points_iqnIJK
     # -----------------------------------------------------------------------
     # Factory classmethods — one per element type
@@ -861,10 +700,6 @@ class Element:
             signs = jnp.array([-1.0, 1.0])
             N_xi = (1.0 + signs * xi[0]) / 2.0  # (2,) — factors along xi
             N_eta = (1.0 + signs * xi[1]) / 2.0  # (2,) — factors along eta
-            # Legacy (flat-node) implementation kept for reference:
-            # Fortran-order ravel to match expected node ordering: (0,0), (1,0), (0,1), (1,1)
-            # return jnp.outer(N_xi, N_eta)  # .ravel(order='F')  # (4,) in Fortran-order
-
             # outer(N_xi, N_eta)[i, j] = N_xi[i] * N_eta[j]; prepend the n_np axis -> (1, 2, 2)
             return jnp.expand_dims(jnp.outer(N_xi, N_eta), axis=0)
 
@@ -951,7 +786,7 @@ class Element:
         |                    |                   
         0,0,0 ____ 1,0,0 ___ 0,1,0 ____ 1,1,0 ___ 
         '''
-        # so it may be easier to define basiss with shape (4x4) but the we need to reshape it
+        # the 1D factors give a (4, 4) outer product; the table gathers it into the stencil layout (n_np, i, j)
         # columns: a, b, n_np, local_i, local_j  (source idx..., target idx...)
         # a, b index the 1D factor along xi / eta: 0 -> node at -1, 1 -> node at 0,
         # 2 -> node at +1, 3 -> dummy zero factor. E.g. row [2, 0, 0, 1, 0]: the
@@ -1008,9 +843,6 @@ class Element:
             ])
 
             basis_IJ = jnp.outer(N_xi, N_eta)  # (4, 4), axes (a=xi_idx, b=eta_idx)
-            # Legacy/alternative implementation kept for reference:
-            # reshaped = basis_IJ.reshape(2, 2, 2, 2)  # (local_i, p, local_j, q)
-            # basis_nij = jnp.transpose(reshaped, (3, 1, 0, 2)).reshape(4, 2, 2)  # (n_np, local_i, local_j)
             basis_nij = basis_IJ[GATHER_A, GATHER_B]  # (4, 2, 2), via the mapping table
 
             return basis_nij
@@ -1290,11 +1122,8 @@ class Element:
         quadrature_points_qi = np.array([[1.0 / 3.0, 1.0 / 3.0],  # lower triangle centroid
                                          [2.0 / 3.0, 2.0 / 3.0]])  # upper triangle centroid
 
-        # Map quadrature points from [0,1]^2 to physical element: x_j = J_ji xi_i (i.e. x = J @ xi).
-        x0 = np.array([0, 0])
-        # Legacy/alternative implementation kept for reference (note: xi @ J equals J^T @ xi, wrong for the non-symmetric sheared J):
-        # quadrature_points_physical_qi = x0 + (
-        #     quadrature_points_qi) @ jacobian_of_pixel   #   constant at all quadrature points
+        # Map quadrature points from [0,1]^2 to physical element: x_j = J_ji xi_i (i.e. x = J @ xi; not xi @ J, which
+        # is J^T xi and wrong for the non-symmetric sheared J).
         quadrature_points_physical_qi = np.einsum('qi,ji->qj', quadrature_points_qi, jacobian_of_pixel)
 
         # Scale reference weights by |J| to account for the mapping from parametric to physical space

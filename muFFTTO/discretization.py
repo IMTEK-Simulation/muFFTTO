@@ -5,7 +5,7 @@
 
 :class:`Discretization` -- a regular (pixel/voxel) grid on the cell, distributed over MPI ranks by a
 ``muGrid.FFTEngine``. It owns the element-level operators (shape-function gradients ``B``, interpolation ``N``,
-Hessian ``H``, Laplacian ``L``; filled in by :mod:`muFFTTO.discretization_library`) wrapped as muGrid
+Hessian ``H``, Laplacian ``L``; filled in by :mod:`muFFTTO.elements`) wrapped as muGrid
 ``GenericLinearOperator`` stencils, and implements the matrix-free building blocks of the FFT-accelerated FEM
 homogenization solver:
 
@@ -57,7 +57,7 @@ import muGrid
 from muGrid import GenericLinearOperator  # ConvolutionOperator
 from muGrid import Field
 
-from muFFTTO import constraints, discretization_library, grids, tensor_operations
+from muFFTTO import constraints, elements, grids, tensor_operations
 from muFFTTO.material_data import ScaledMaterial
 from muFFTTO.tensor_operations import quad_point_blocks
 
@@ -115,8 +115,7 @@ class Discretization:
     diagonal matrix of quadrature weights, ``C`` the material tangent at the
     quadrature points and ``E`` the prescribed macroscopic gradient.
 
-    Main attributes (set in ``__init__`` or by
-    :func:`muFFTTO.discretization_library.get_shape_function_gradient_matrix`)
+    Main attributes (set in ``__init__`` or by :func:`muFFTTO.elements.attach_element`)
     ----------------------------------------------------------------------
     cell : PeriodicUnitCell
         The periodic cell of the computation (for a :class:`~muFFTTO.domain.Domain` with faces that are not
@@ -178,8 +177,8 @@ class Discretization:
             'finite_element' (default) or 'Fourier'
         element_type : str, optional
             Element family, e.g. 'linear_triangles' (default). Passed to
-            :func:`muFFTTO.discretization_library.get_shape_function_gradient_matrix`,
-            which defines quadrature, Jacobian and the operator stencils.
+            :func:`muFFTTO.elements.attach_element`, which defines quadrature, Jacobian and the operator
+            stencils.
         communicator : muGrid.Communicator, optional
             MPI communicator for parallel computation. Note: the default is
             evaluated once at import time (``MPI.COMM_WORLD``).
@@ -243,7 +242,7 @@ class Discretization:
         # fills element data (quadrature points and weights, nb_nodes_per_pixel, nb_quad_points_per_pixel,
         # jacobian_of_pixel, the B/N/H/L stencils, ...) into `self`; needed already here because
         # nb_nodes_per_pixel etc. are used below
-        discretization_library.get_shape_function_gradient_matrix(self, element_type)
+        elements.attach_element(self, element_type)
 
         # One ghost layer on each side is enough for stencils that reach only the
         # nearest neighbouring pixel (e.g. linear elements).

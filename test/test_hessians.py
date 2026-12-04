@@ -9,7 +9,7 @@ import pytest
 from muFFTTO import domain
 from muFFTTO import solvers
 from muFFTTO import material_models
-from muFFTTO.discretization_library import Element
+from muFFTTO.elements import Element
 
 
 class TestHessianOperatorBasics:

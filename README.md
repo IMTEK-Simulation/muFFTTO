@@ -79,7 +79,7 @@ the PyPI Open MPI; `export OMPI_MCA_pml=ob1` silences it.
 | `solvers_nonlinear.py` | Nonlinear solver implementations for advanced optimization |
 | `preconditioners.py` | Green, Jacobi, Green-Jacobi and Dual preconditioners for CG (regular and adapted grids); `CorrectedGreen` for clamped faces (the inverse of the clamped reference problem) |
 | `multigrid.py` | Geometric multigrid V-cycle preconditioner for elasticity (MPI, GPU; regular and adapted grids) |
-| `discretization_library.py` | Shape function gradient matrices for various element types (linear triangles, bilinear rectangles, trilinear hexahedra) |
+| `elements.py` | Reference finite elements: shape functions, quadrature and the stencils of the interpolation, gradient, Hessian and Laplacian operators (P1 triangles, Q1/Q2 quadrilaterals, Q1 hexahedra, 1D elements) |
 | `material_models.py` | Abstract base classes and implementations for material constitutive models |
 | `geometry.py` | Periodic microstructure geometries: composable shapes, phase fields and named geometries (MPI-parallel) |
 | `microstructure_library.py` | Backward-compatible `get_geometry` wrapper used by the examples |

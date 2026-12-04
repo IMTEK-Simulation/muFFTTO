@@ -41,9 +41,10 @@ domain
     ``PeriodicUnitCell`` and ``Discretization``: grids, fields, gradient /
     interpolation operators, right-hand sides, homogenized quantities and
     preconditioners.
-discretization_library
-    Finite-element shape-function / gradient-operator definitions (stencils)
-    for the supported element types.
+elements
+    Reference finite elements: shape functions, quadrature and the operator
+    stencils (interpolation, gradient, Hessian, Laplacian) of the supported
+    element types.
 solvers, solvers_nonlinear
     Matrix-free (preconditioned) conjugate-gradient solvers and a Newton-CG
     solver for finite-strain hyperelasticity.
