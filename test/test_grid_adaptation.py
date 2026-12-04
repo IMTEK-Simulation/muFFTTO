@@ -1,9 +1,13 @@
 """Adaptation methods of :mod:`muFFTTO.grid_adaptation`: graded grids, graded + fitted, image geometries, the cache,
-and the quality of the interface-fitted grid (Zecevic et al.)."""
+the quality of the interface-fitted grid (Zecevic et al.), and the same grid on any number of MPI ranks."""
 import os
+import subprocess
+import sys
+import warnings
 
 import numpy as np
 import pytest
+from mpi4py import MPI
 
 from muFFTTO import domain, geometry, grid_adaptation
 
@@ -116,8 +120,11 @@ def test_pixel_phase():
     np.testing.assert_array_equal(grid_adaptation.pixel_phase(disc, 'circle_inclusion'),
                                   geometry.get('circle_inclusion', centres))
     x = grid_adaptation.graded(disc, focus=(0.5, 0.5), strength=0.6)
-    assert np.sum(grid_adaptation.pixel_phase(disc, circle, x=x) == 0) > 2 * np.sum(
-        grid_adaptation.pixel_phase(disc, circle) == 0)
+    regular = grid_adaptation.pixel_phase(disc, circle)
+    graded = grid_adaptation.pixel_phase(disc, circle, x=x)
+    assert np.sum(graded == 0) > 2 * np.sum(regular == 0)
+    disc.grid.set_grid_deformation(x)                                  # default: the grid of the discretization
+    np.testing.assert_array_equal(grid_adaptation.pixel_phase(disc, circle), graded)
 
 
 # ---------------------------------------------------------------------------
@@ -152,15 +159,17 @@ def test_graded_and_fitted():
     assert inside.sum() > 1.5 * (np.hypot(x_fitted[0] - 0.5, x_fitted[1] - 0.5) < 0.2 - 1e-6).sum()
 
 
-def test_cache(tmp_path):
+def test_cache(tmp_path, monkeypatch):
     """The second call reads the stored grid; another geometry gets another file."""
     disc = periodic_disc((16, 16))
     x, phase = grid_adaptation.snap(disc, circle, cache=str(tmp_path), verbose=False)
     files = os.listdir(tmp_path)
     assert len(files) == 1
-    np.savez(tmp_path / files[0], x=x + 1.0, phase=phase)          # mark the stored grid: it is read, not computed
-    x_again, _ = grid_adaptation.snap(disc, circle, cache=str(tmp_path), verbose=False)
-    np.testing.assert_array_equal(x_again, x + 1.0)
+    with monkeypatch.context() as patch:                           # the stored grid is read, not computed
+        patch.setattr(grid_adaptation, '_adapt_part', lambda *args: pytest.fail('the grid was computed again'))
+        x_again, phase_again = grid_adaptation.snap(disc, circle, cache=str(tmp_path), verbose=False)
+    np.testing.assert_array_equal(x_again, x)
+    np.testing.assert_array_equal(phase_again, phase)
     grid_adaptation.snap(disc, lambda p: circle(p, radius=0.25), cache=str(tmp_path), verbose=False)
     grid_adaptation.snap(disc, circle, cache=str(tmp_path), min_jacobian=0.1, verbose=False)
     assert len(os.listdir(tmp_path)) == 3
@@ -195,3 +204,95 @@ def test_image_geometry(periodic):
     radius = np.hypot(x[0] - 0.5, x[1] - 0.5)
     near = np.abs(radius - 0.2) < 0.5 / 32
     assert np.abs(radius[near] - 0.2).max() < 1.0 / m
+
+
+# ---------------------------------------------------------------------------
+# MPI: every rank computes the part of its pixels, the grid does not depend on the number of ranks
+# ---------------------------------------------------------------------------
+def two_rectangles(points):
+    """Two rectangles: corners, and interfaces that cross the boundaries between the parts of the ranks."""
+    a = (np.abs(points[0] - 0.3) < 0.17) & (np.abs(points[1] - 0.35) < 0.22)
+    b = (np.abs(points[0] - 0.72) < 0.12) & (np.abs(points[1] - 0.75) < 0.12)
+    return (a | b).astype(float)
+
+
+def compute_grids(cache, stored):
+    """The grids of the adaptation methods, every rank its part, gathered on rank 0 (entry point of
+    test_serial_and_mpi_give_the_same_grids). ``stored``: the cache folder holds the grid already (read, not
+    computed)."""
+    grids = {}
+
+    def keep(name, disc, *arrays):
+        for k, array in enumerate(arrays):
+            grids[f'{name}_{k}'] = grid_adaptation.gather(disc, array)
+
+    grading = {'focus': (0.5, 0.2), 'strength': 0.5}
+    for name, nb_pixels, size, method, shape, options in [
+            ('zecevic', (32, 32), (1.0, 1.0), 'zecevic', 'circle_inclusion', {}),
+            ('snap', (32, 32), (1.0, 1.0), 'snap', 'circle_inclusion', {}),
+            ('zecevic_corners', (24, 21), (1.0, 0.875), 'zecevic', two_rectangles, {}),      # 2 ranks: 11 + 10 rows
+            ('snap_corners', (24, 21), (1.0, 0.875), 'snap', two_rectangles, {}),
+            ('graded_fitted', (32, 32), (1.0, 1.0), 'zecevic', circle, {'grading': grading})]:
+        disc = periodic_disc(nb_pixels, size)
+        x, phase = getattr(grid_adaptation, method)(disc, shape, verbose=False, **options)
+        disc.grid.set_grid_deformation(x, phase=phase)
+        keep(name, disc, x, phase, disc.grid.J.s)
+    disc = body_disc()
+    x, phase = grid_adaptation.zecevic(disc, lambda p: circle(p, radius=0.25), verbose=False)
+    keep('body', disc, x, phase)
+    # 3D: graded, and the phase at the centres of the moved pixels
+    disc = periodic_disc((8, 8, 8), (1.0, 1.0, 1.0))
+    x = grid_adaptation.graded(disc, focus=(0.3, None, 0.6), strength=0.5)
+    disc.grid.set_grid_deformation(x)
+    keep('graded_3D', disc, x, grid_adaptation.pixel_phase(disc, 'circle_inclusion'), disc.grid.J.s)
+    # biquadratic elements: the mid-side and centre nodes from the vertices of the next pixels (ghost layer)
+    cell = domain.PeriodicUnitCell(domain_size=[1.0, 1.0], problem_type='elasticity')
+    disc = domain.Discretization(cell, nb_of_pixels_global=(16, 16), element_type='biquadratic_rectangle',
+                                 grid='adapted')
+    disc.grid.set_grid_deformation(grid_adaptation.graded(disc, focus=(0.4, 0.7), strength=0.5))
+    keep('biquadratic', disc, disc.grid.displacement.s, disc.grid.J.s)
+    # the cache: written by one number of ranks, read by another
+    disc = periodic_disc((32, 32))
+    adapt = grid_adaptation._adapt_part
+    if stored:
+        grid_adaptation._adapt_part = None                          # computing would fail
+    x, phase = grid_adaptation.zecevic(disc, circle, cache=cache, verbose=False)
+    grid_adaptation._adapt_part = adapt
+    keep('cache', disc, x, phase)
+    return grids
+
+
+@pytest.mark.skipif(MPI.COMM_WORLD.size > 1, reason='driver test: it spawns its own mpirun, run it without mpirun')
+def test_serial_and_mpi_give_the_same_grids(tmp_path):
+    """zecevic, snap (corners on the boundary between two parts, an uneven split), graded + fitted, a body with
+    faces, 3D, the biquadratic element and the cache (stored by 1 rank, read by 2): the same grid, bit for bit."""
+    if not any(os.access(os.path.join(path, 'mpirun'), os.X_OK)
+               for path in os.environ.get('PATH', '').split(os.pathsep)):
+        pytest.skip('mpirun not found')
+    import muGrid
+    if not muGrid.has_mpi:
+        pytest.skip('muGrid built without MPI (e.g. the PyPI wheel)')
+    # importing mpi4py initialised MPI in this process; its environment variables make a nested mpirun fail
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(('OMPI_', 'PMIX_', 'PMI_'))}
+    cache = tmp_path / 'cache'
+    results = {}
+    for nb_ranks in (1, 2):
+        output = tmp_path / f'grids_{nb_ranks}.npz'
+        run = subprocess.run(['mpirun', '-n', str(nb_ranks), sys.executable, '-m', 'mpi4py', __file__, str(output),
+                              str(cache), str(nb_ranks > 1)], env=environment, capture_output=True, text=True)
+        assert run.returncode == 0, f'mpirun -n {nb_ranks} failed:\n{run.stdout}\n{run.stderr}'
+        results[nb_ranks] = dict(np.load(output))
+    assert len(os.listdir(cache)) == 1
+    assert sorted(results[2]) == sorted(results[1])
+    for name in results[1]:
+        np.testing.assert_array_equal(results[2][name], results[1][name], err_msg=name)
+
+
+if __name__ == '__main__':
+    # entry point of test_serial_and_mpi_give_the_same_grids: mpirun -n <n> python test_grid_adaptation.py <out.npz>
+    # <cache folder> <stored>
+    warnings.simplefilter('ignore')
+    values = compute_grids(sys.argv[2], sys.argv[3] == 'True')
+    if MPI.COMM_WORLD.rank == 0:
+        np.savez(sys.argv[1], **values)

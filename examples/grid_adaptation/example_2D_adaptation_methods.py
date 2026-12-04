@@ -1,8 +1,9 @@
 """
 The adaptation methods of muFFTTO.grid_adaptation, step by step, on a microstructure given as an image.
 
-Every method is a function of the discretization that returns where the vertices go, ``x [2, Nx, Ny]`` (and the
-phase of every pixel, if it decides it); ``disc.grid.set_grid_deformation(x)`` moves the grid there. The figure shows:
+Every method is a function of the discretization that returns where the vertices of the local pixels go,
+``x [2, nx, ny]`` (and the phase of every local pixel, if it decides it); ``disc.grid.set_grid_deformation(x)`` moves
+the grid there. Under MPI every rank computes its own part. The figure shows:
 
 1. the image: a gray micrograph (here made up: blurred disks and noise). Otsu's threshold splits its gray values into
    two classes; ``image_geometry`` makes it a geometry, the interface being the contour line at the threshold;
@@ -16,7 +17,7 @@ phase of every pixel, if it decides it); ``disc.grid.set_grid_deformation(x)`` m
 
 Under every grid: J = det F, the smallest and largest over the grid, and the area of the elements in the wrong phase.
 
-Run:  python example_2D_adaptation_methods.py      (figure in figures/<script name>/)
+Run:  python example_2D_adaptation_methods.py      (also with mpirun; figure in figures/<script name>/)
 """
 import os
 import sys
@@ -46,7 +47,7 @@ particles = grid_adaptation.image_geometry(image)                         # phas
 
 cell = domain.PeriodicUnitCell(domain_size=[1.0, 1.0], problem_type='elasticity')
 disc = domain.Discretization(cell, nb_of_pixels_global=nb_pixels, element_type='bilinear_rectangle', grid='adapted')
-X = disc.grid.regular_vertex_coordinates()
+X = disc.grid.regular_vertex_coordinates()          # [2, nx, ny]: the vertices of the local pixels
 
 grids = {}
 # 2. the regular grid
@@ -60,15 +61,19 @@ grids['graded'] = (x_graded, grid_adaptation.pixel_phase(disc, particles, x=x_gr
 grids['graded + fitted'] = grid_adaptation.zecevic(disc, particles, grading={'focus': focus, 'strength': 0.6},
                                                    verbose=False)
 
-quality = {}
+shown = {}
 for name, (x, phase) in grids.items():
     disc.grid.set_grid_deformation(x, phase=phase)                         # checks J > 0
-    misassigned = grid_adaptation.grid_quality(x - X, phase, particles)['misassigned_area']
-    quality[name] = f'J in [{disc.grid.min_J:.2f}, {disc.grid.max_J:.2f}], wrong phase {misassigned:.1e}'
-    if disc.communicator.rank == 0:
-        print(f'{name:18s} {quality[name]}')
+    J = f'J in [{disc.grid.min_J:.2f}, {disc.grid.max_J:.2f}]'
+    shown[name] = (grid_adaptation.gather(disc, x - X), grid_adaptation.gather(disc, phase), J)   # on rank 0
 
 if disc.communicator.rank == 0:
+    quality = {}
+    for name, (d_grid, phase, J) in shown.items():
+        misassigned = grid_adaptation.grid_quality(d_grid, phase, particles)['misassigned_area']
+        quality[name] = f'{J}, wrong phase {misassigned:.1e}'
+        print(f'{name:18s} {quality[name]}')
+
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 5, figsize=(22, 4.9))
@@ -76,8 +81,8 @@ if disc.communicator.rank == 0:
     centres = (np.arange(m) + 0.5) / m
     axes[0].contour(centres, centres, image.T, levels=[particles.threshold], colors='r', linewidths=1.0)
     axes[0].set_title(f"image, Otsu's threshold {particles.threshold:.2f} (red)")
-    for ax, (name, (x, phase)) in zip(axes[1:], grids.items()):
-        grid_adaptation.plot_grid(ax, x - X, phase, periodic_copies=True)        # the grid and its periodic images
+    for ax, (name, (d_grid, phase, _)) in zip(axes[1:], shown.items()):
+        grid_adaptation.plot_grid(ax, d_grid, phase, periodic_copies=True)       # the grid and its periodic images
         ax.contour(centres, centres, image.T, levels=[particles.threshold], colors='r', linewidths=0.8)
         if 'graded' in name:
             ax.plot(*focus, '+', color='orange', markersize=14, markeredgewidth=2)

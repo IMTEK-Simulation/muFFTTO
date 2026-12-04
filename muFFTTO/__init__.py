@@ -68,9 +68,10 @@ grids
     Regular and adapted grids: ``Discretization(..., grid='adapted')``,
     ``grid.set_grid_deformation(x)`` moves the vertices.
 grid_adaptation
-    Adaptation methods that return the vertex coordinates: interface-fitted
-    (``zecevic``, ``snap``), ``graded``, graded + fitted, geometries from
-    images (Otsu's threshold).
+    Adaptation methods that return the vertex coordinates of the local pixels
+    (every MPI rank computes its part): interface-fitted (``zecevic``,
+    ``snap``), ``graded``, graded + fitted, geometries from images (Otsu's
+    threshold).
 visualization_utils
     Matplotlib helpers for plotting fields on (deformed) 2D grids.
 io_utils

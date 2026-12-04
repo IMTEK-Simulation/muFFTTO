@@ -1026,13 +1026,16 @@ stress $P$ is a flux like $\sigma$, and $F_u = I + E + B_x\tilde u$.
 The adaptation is separate from the discretization. A discretization created
 with `grid='adapted'` starts as the regular grid ($F = I$, $J = 1$);
 `grid.set_grid_deformation(x, phase=None)` moves its vertices to `x`
-(`[dim, Nx, Ny(, Nz)]`, vertex $(i, j)$ is the lower-left corner of pixel
-$(i, j)$, at $X = (i h_x, j h_y)$ on the regular grid,
-`grid.regular_vertex_coordinates()`), computes $F^{-1}$ and $J$ at the
+(`[dim, nx, ny(, nz)]`, the vertices of the local pixels: the vertex of pixel
+$(i, j)$ is its lower-left corner, at $X = (i h_x, j h_y)$ on the regular
+grid, `grid.regular_vertex_coordinates()`), computes $F^{-1}$ and $J$ at the
 quadrature points with the element's own gradient operator, and checks
 $J > 0$ (an invalid grid raises and leaves the grid unchanged). It can be
 called again at any time; the operators use the new grid from their next
-call on.
+call on. Under MPI every rank gives the vertices of its own pixels; the
+vertices on the upper side of its pixels come from the neighbouring rank
+through the ghost layer of the displacement field (the whole grid, the same
+on every rank, is accepted as well).
 
 ```python
 disc = domain.Discretization(cell, nb_of_pixels_global=(64, 64),
@@ -1091,11 +1094,11 @@ the library only needs `x`. The methods of `muFFTTO/grid_adaptation.py`:
 | `graded(disc, focus, strength)` | nodes clustered towards a point, a line or a plane | 2D, 3D |
 | `zecevic(disc, geometry, grading=...)` | graded and fitted | 2D |
 | `image_geometry(image)` | a geometry from an image (Otsu's threshold), for the methods above | 2D |
-| `pixel_phase(disc, geometry, x)` | the phase at the pixel centres of any grid (graded, regular) | 2D, 3D |
+| `pixel_phase(disc, geometry, x=None)` | the phase at the pixel centres of any grid (graded, regular) | 2D, 3D |
 
-**Interface-fitted grids** (`zecevic`, `snap`; computed on MPI rank 0 and
-broadcast). `geometry` is a name of `muFFTTO.geometry` or a function
-`phase(points)` returning 0 / 1 on the unit cell, stretched to the cell.
+**Interface-fitted grids** (`zecevic`, `snap`). `geometry` is a name of
+`muFFTTO.geometry` or a function `phase(points)` returning 0 / 1 on the unit
+cell, stretched to the cell.
 
 * `zecevic`: every pixel keeps the phase of its centre on the regular grid;
   the nodes of the staircase boundary between the phases move onto the
@@ -1128,12 +1131,34 @@ body the geometry takes the phase of the nearest body point, so the faces are
 not interfaces. Internally these are fixed components of the node
 displacement (`adapt_grid(..., fixed_components=...)`).
 
-`cache=folder` stores the grid and reads it again on a later call with the
-same parameters. The file name is a hash of the parameters and of the
+`cache=folder` stores the grid (NetCDF, every rank writes its part) and
+reads it again on a later call with the same parameters, also on another
+number of ranks. The file name is a hash of the parameters and of the
 geometry sampled on the image the method uses, so a function `phase(points)`
 is recognized by what it returns, not by its name.
 
-**Graded grids** (`graded`, 2D and 3D, the same on every MPI rank). Every axis
+**Under MPI** every rank computes the part of the grid of its own pixels,
+nothing is computed on one rank for all. A rank holds
+
+* its vertices and one layer of ghost vertices around them: after every step
+  (a spring sweep, a move of the boundary vertices) the ghost layer is
+  exchanged with the neighbouring ranks through a muGrid field, so a vertex
+  sees its four neighbours whichever rank owns them;
+* an image of the interface (signed distance and normal) of its part plus a
+  halo of a few pixels. The image samples the same fine pixels of the cell on
+  every rank, so the interface is the same everywhere.
+
+What concerns the whole grid is decided together: every rank finds the
+corners of the interface in its part and all ranks gather them in one order;
+a corner goes to the nearest candidate vertex of all ranks (the first in the
+whole grid on ties), `snap` releases the snapped vertex with the largest
+move of all ranks, and the iterations stop when the largest move of all
+ranks is small. Every step is thus the same as on one process, and the grid
+is the same, bit for bit, on any number of ranks
+(`test/test_grid_adaptation.py::test_serial_and_mpi_give_the_same_grids`).
+`gather(disc, array)` collects the parts on rank 0, for plots and files.
+
+**Graded grids** (`graded`, 2D and 3D). Every axis
 with a focus is graded on its own, a separable map, so grid lines, faces and
 planes of nodes stay planar. With $s$ the fraction of the axis (of the body on
 an axis with faces), $c$ the focus and $\alpha$ the strength
@@ -1172,18 +1197,20 @@ only. Layout `image[i, j]`, i along x (an image read with matplotlib is
 **A new method** needs no change of the library. It is a function that
 returns
 
-* `x`: the vertex coordinates `[dim, Nx, Ny(, Nz)]` of the whole grid, vertex
-  $(i, j)$ being the lower-left corner of pixel $(i, j)$, with $x - X$
-  periodic, the same array on every MPI rank (compute it on rank 0 and
-  broadcast it, as `zecevic` and `snap` do, or compute the same on every rank,
-  as `graded`);
-* optionally `phase` `[Nx, Ny(, Nz)]`, the phase of every pixel on the new
-  grid, if the method decides it.
+* `x`: the vertex coordinates `[dim, nx, ny(, nz)]` of the local pixels (of
+  this MPI rank), the vertex of a pixel being its lower-left corner, with
+  $x - X$ periodic;
+* optionally `phase` `[nx, ny(, nz)]`, the phase of every local pixel on the
+  new grid, if the method decides it.
 
 By convention it takes the discretization first, `method(disc, geometry,
-**options) -> x, phase`, so it knows the grid size and the cell. An analytic
-map is one line, `x = phi(disc.grid.regular_vertex_coordinates())`.
-`set_grid_deformation(x, phase)` checks the shapes and $J > 0$.
+**options) -> x, phase`, so it knows the grid size, the cell and its pixels
+(`disc.fft.icoords`, their global indices). An analytic map is one line,
+`x = phi(disc.grid.regular_vertex_coordinates())`, and needs no
+communication. A method in which a vertex depends on its neighbours (springs,
+smoothing) exchanges the ghost layer after every step, as `zecevic` does
+(`_Part` in `grid_adaptation.py`). `set_grid_deformation(x, phase)` checks
+the shapes and $J > 0$.
 
 Examples (`examples/grid_adaptation/`): `example_2D_adaptation_methods.py`
 (all methods on a microstructure from an image),

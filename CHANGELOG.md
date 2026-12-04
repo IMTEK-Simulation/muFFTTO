@@ -10,7 +10,7 @@ Unreleased
     `J > 0` and leaves the grid unchanged otherwise; `regular_vertex_coordinates()`; `F_inv`, `J`, `min_J`,
     `max_J`; `phase` of the local pixels).
   - `grid_adaptation.zecevic(disc, geometry, ...)` and `grid_adaptation.snap(...)` return the vertex coordinates and
-    the pixel phase of an interface-fitted grid for a discretization (computed on rank 0 and broadcast).
+    the pixel phase of an interface-fitted grid for a discretization (distributed over the MPI ranks in step A4).
   - The gradient operator, its transpose, the interpolation transpose and the quadrature weights include the grid
     map (`grad_x = grad_X . F^-1`, `W_x = W J`), so the system matrix, right-hand side, stresses, energies and the
     explicit-stress operators act on the physical grid, for small and finite strain (Newton-CG converges
@@ -85,7 +85,17 @@ Unreleased
     graded coordinates, then graded; the nodes stay on the interface).
   - `image_geometry(image, threshold=None)` and `otsu_threshold(image)`: a geometry from a gray image (Otsu's
     threshold, numpy only), for `zecevic`, `snap` and `pixel_phase`.
-  - `pixel_phase(disc, geometry, x=None)`: the phase at the pixel centres of any grid (graded, regular).
+  - `pixel_phase(disc, geometry, x=None)`: the phase at the pixel centres of any grid (graded, regular; default the
+    grid of the discretization).
+  - Distributed adaptation: every MPI rank computes the vertices of its own pixels. `zecevic`, `snap`, `graded` and
+    `pixel_phase` return the local part (`[2, nx, ny]`); `set_grid_deformation`, `regular_vertex_coordinates()` and
+    `regular_node_coordinates()` work on the local pixels (`set_grid_deformation` still accepts the whole grid). A
+    rank holds its vertices, one layer of ghost vertices (exchanged by muGrid after every step) and an image of the
+    interface around its part; which vertex takes a corner, which snapped vertex is released and when the iterations
+    stop are decided by all ranks together, so the grid is the same, bit for bit, on any number of ranks. Corners are
+    detected at the vertices of the contour line (they no longer depend on where a contour line starts). The cache is
+    NetCDF (every rank writes its part, any number of ranks reads it). New `gather(disc, array)`: the whole array on
+    rank 0, for plots. Removed `project_nodes_to_interface` (unused).
   - `zecevic(..., cache=folder)`, `snap(...)`: the grid is stored and read again by a call with the same parameters
     (keyed by a hash of the parameters and of the sampled geometry).
   - `plot_grid(..., periodic_copies=True)`: the periodic images too, for grids whose vertices left the cell.

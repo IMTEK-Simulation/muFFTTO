@@ -33,7 +33,7 @@ discretization = domain.Discretization(cell, nb_of_pixels_global=nb_pixels, elem
 rank = discretization.communicator.rank
 
 # 1. the grid: move the vertices with the analytic map
-X = discretization.grid.regular_vertex_coordinates()     # [2, Nx, Ny], the same on every rank
+X = discretization.grid.regular_vertex_coordinates()     # [2, nx, ny]: the vertices of the local pixels
 x = X.copy()
 x[0] += 0.01 * np.sin(2 * np.pi * X[0]) * np.sin(2 * np.pi * X[1])
 discretization.grid.set_grid_deformation(x)
@@ -78,17 +78,21 @@ if rank == 0:
           + np.array2string(material_models.compute_Voigt_notation_4order(C_eff),
                             formatter={'float_kind': lambda value: f'{value:0.8f}'}))
 
-# figure: the material on the deformed grid and J at the first quadrature point (serial only: the whole grid)
-if discretization.communicator.size == 1:
+# figure: the material on the deformed grid and J at the first quadrature point (the whole grid, gathered on rank 0)
+d_grid = grid_adaptation.gather(discretization, x - X)
+material = grid_adaptation.gather(discretization, np.where(phase > 0, 0, 1))
+J = grid_adaptation.gather(discretization, discretization.grid.J.s[0])
+if rank == 0:
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 2, figsize=(10, 4.5))
-    grid_adaptation.plot_grid(axes[0], x - X, np.where(phase > 0, 0, 1))
+    grid_adaptation.plot_grid(axes[0], d_grid, material)
     axes[0].set_title('material on the grid (inclusion dark)')
-    corners = np.pad(x, ((0, 0), (0, 1), (0, 1)), mode='wrap')        # periodic copies of the first row / column
+    x_all = np.indices(d_grid.shape[1:]) / np.reshape(d_grid.shape[1:], (2, 1, 1)) + d_grid     # the unit cell
+    corners = np.pad(x_all, ((0, 0), (0, 1), (0, 1)), mode='wrap')    # periodic copies of the first row / column
     corners[0, -1, :] += 1.0
     corners[1, :, -1] += 1.0
-    mesh = axes[1].pcolormesh(corners[0], corners[1], np.asarray(discretization.grid.J.s[0]), shading='flat')
+    mesh = axes[1].pcolormesh(corners[0], corners[1], J, shading='flat')
     axes[1].set_aspect('equal')
     axes[1].set_title('J = det F (quadrature point 0)')
     fig.colorbar(mesh, ax=axes[1])

@@ -51,7 +51,7 @@ The adaptation is separate from the discretization:
 ```python
 discretization = domain.Discretization(cell, nb_of_pixels_global=(32, 32), element_type='linear_triangles',
                                        grid='adapted')                 # a grid that can move; it starts regular
-X = discretization.grid.regular_vertex_coordinates()                   # [2, Nx, Ny], the same on every rank
+X = discretization.grid.regular_vertex_coordinates()                   # [2, nx, ny]: the local vertices
 x = X.copy()
 x[0] += 0.1 * np.sin(2 * np.pi * X[0]) * np.sin(2 * np.pi * X[1])     # any map: here an analytic one
 discretization.grid.set_grid_deformation(x)                            # checks J > 0, computes F^-1 and J
@@ -73,7 +73,12 @@ phase = grid_adaptation.pixel_phase(disc, geometry, x=x)                # the ph
 x, phase = grid_adaptation.zecevic(disc, geometry, grading={'focus': (0.3, 0.6), 'strength': 0.6})  # both
 geometry = grid_adaptation.image_geometry(image)                        # from a gray image (Otsu's threshold)
 x, phase = grid_adaptation.zecevic(disc, geometry, cache='data/grids')  # stored, read again by the next run
+x_all = grid_adaptation.gather(disc, x)                                 # the whole grid on rank 0 (plots)
 ```
+
+Every method returns the part of the grid of the local pixels (`[2, nx, ny]`); under MPI every rank computes its
+own part, and the grid is the same on any number of ranks ([theory §8.4](../theory.md#84-adaptation-methods)). All
+examples of this folder also run with `mpirun`; their figures gather the grid on rank 0.
 
 ## Hashin's coated cylinder: convergence on fitted grids
 
@@ -82,7 +87,7 @@ Hashin's bulk modulus $\kappa_3$, is neutral under a hydrostatic strain: the cel
 $\kappa_3$ exactly, so the error of $\kappa_{\rm eff}$ measures how well the grid represents the two circles. One
 cell problem per grid ($E = I$, $\kappa_{\rm eff} = (\bar\sigma_{xx}+\bar\sigma_{yy})/4$), Green-Jacobi CG to
 `tol=1e-10`; the geometry given to the methods is the shell (two phases), and a pixel outside the shell is core or
-matrix by its centre (`pixel_phase`). Relative error of $\kappa_{\rm eff}$:
+matrix by its centre (`pixel_phase`). Relative error of $\kappa_{\rm eff}$ (the same on 1, 2 and 4 MPI ranks):
 
 | N | regular | snap | zecevic |
 |---|---|---|---|

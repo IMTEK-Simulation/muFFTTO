@@ -28,8 +28,12 @@ grid of :mod:`muFFTTO.grid_adaptation`::
 
 or an analytic map (here on the unit cell)::
 
-    X = disc.grid.regular_vertex_coordinates()                       # [dim, Nx, Ny]
+    X = disc.grid.regular_vertex_coordinates()                       # [dim, nx, ny]: the local vertices
     disc.grid.set_grid_deformation(X + 0.02 * np.sin(2 * np.pi * X[::-1]))
+
+Under MPI every rank gives the vertices of its own pixels (``x`` of the local pixels, ``[dim, nx, ny(, nz)]``),
+as the adaptation methods return them; the vertices on the upper side of the local pixels come from the
+neighbouring rank through the ghost layer of the displacement field.
 
 Pull-back to the regular grid
 -----------------------------
@@ -135,38 +139,41 @@ class AdaptedGrid:
         self._nodal_volume_change = None      # J at the nodes, computed at its first use
 
     def regular_vertex_coordinates(self):
-        """The vertices of the regular grid, ``X [dim, Nx, Ny(, Nz)]``: vertex ``(i, j(, k))``, the lower-left corner
-        of pixel ``(i, j(, k))``, is at ``(i h_x, j h_y(, k h_z))``. The whole grid, in the layout that
+        """The vertices of the local pixels on the regular grid, ``X [dim, nx, ny(, nz)]``: the vertex of pixel
+        ``(i, j(, k))`` (global index) is its lower-left corner ``(i h_x, j h_y(, k h_z))``. The layout that
         :meth:`set_grid_deformation` expects."""
         disc = self.discretization
         dim = disc.domain_dimension
         h = np.reshape(np.asarray(disc.pixel_size, dtype=float), (dim,) + (1,) * dim)
-        return np.indices(disc.nb_of_pixels_global, dtype=float) * h
+        return self._pixel_index * h
 
     def regular_node_coordinates(self):
-        """All nodes of the regular grid as one grid, ``[dim, s Nx, s Ny(, s Nz)]`` with ``s`` the nodes of a pixel
-        per axis (1 for elements with one node per pixel, 2 for the biquadratic element: corner, mid-side and centre
-        nodes at the half pixels). The layout of :meth:`set_grid_deformation` for isoparametric elements."""
+        """All nodes of the local pixels on the regular grid as one grid, ``[dim, s nx, s ny(, s nz)]`` with ``s`` the
+        nodes of a pixel per axis (1 for elements with one node per pixel, 2 for the biquadratic element: corner,
+        mid-side and centre nodes at the half pixels). The layout of :meth:`set_grid_deformation` for isoparametric
+        elements."""
         disc = self.discretization
-        dim = disc.domain_dimension
-        shape = tuple(np.asarray(disc.nb_of_pixels_global) * self._subdivisions)
-        h = np.reshape(np.asarray(disc.pixel_size, dtype=float) / self._subdivisions, (dim,) + (1,) * dim)
-        return np.indices(shape, dtype=float) * h
+        start = np.asarray(disc.fft.subdomain_locations) * self._subdivisions
+        shape = np.asarray(disc.fft.nb_subdomain_grid_pts) * self._subdivisions
+        h = np.asarray(disc.pixel_size, dtype=float) / self._subdivisions
+        axes = [(a + np.arange(n)) * step for a, n, step in zip(start, shape, h)]
+        return np.array(np.meshgrid(*axes, indexing='ij'))
 
     def set_grid_deformation(self, coordinates, phase=None):
         """Move the nodes of the grid to ``coordinates`` and compute ``F^-1`` and ``J`` of the new grid.
 
         Parameters
         ----------
-        coordinates : array ``[dim, Nx, Ny(, Nz)]`` or ``[dim, s Nx, s Ny(, s Nz)]``
-            The physical coordinates ``x`` of the vertices: vertex ``(i, j(, k))`` is the lower-left corner of pixel
-            ``(i, j(, k))``, at ``X`` of :meth:`regular_vertex_coordinates` on the regular grid; further nodes of
-            the element (biquadratic) on the multilinear map of the pixel. Or, for an element with further nodes,
-            the coordinates of all nodes in the layout of :meth:`regular_node_coordinates` (isoparametric).
-            ``x - X`` must be periodic. The whole grid, the same on every MPI rank.
-        phase : array ``[Nx, Ny(, Nz)]``, optional
-            The phase of every pixel on the new grid (e.g. from the adaptation method). ``grid.phase`` is then the
-            phase of the local pixels; without it ``grid.phase`` is None.
+        coordinates : array ``[dim, nx, ny(, nz)]`` or ``[dim, s nx, s ny(, s nz)]``
+            The physical coordinates ``x`` of the vertices of the local pixels (of this MPI rank): the vertex of a
+            pixel is its lower-left corner, at ``X`` of :meth:`regular_vertex_coordinates` on the regular grid;
+            further nodes of the element (biquadratic) on the multilinear map of the pixel. Or, for an element with
+            further nodes, the coordinates of all nodes of the local pixels in the layout of
+            :meth:`regular_node_coordinates` (isoparametric). ``x - X`` must be periodic. The whole grid
+            ``[dim, Nx, Ny(, Nz)]`` (``[dim, s Nx, s Ny(, s Nz)]``), the same on every rank, is accepted as well.
+        phase : array ``[nx, ny(, nz)]`` (or ``[Nx, Ny(, Nz)]``), optional
+            The phase of every local pixel on the new grid (e.g. from the adaptation method), then ``grid.phase``;
+            without it ``grid.phase`` is None.
 
         Raises
         ------
@@ -181,25 +188,18 @@ class AdaptedGrid:
         and material fields filled from the old phase.
         """
         disc = self.discretization
-        X = self.regular_vertex_coordinates()
-        x = np.asarray(tensor_operations.to_host(coordinates), dtype=float)
-        all_nodes = self._subdivisions.max() > 1 and x.shape == (len(X),) + tuple(np.asarray(X.shape[1:])
-                                                                                  * self._subdivisions)
-        if x.shape != X.shape and not all_nodes:
-            raise ValueError(f'set_grid_deformation: coordinates of shape {x.shape}, the grid needs {X.shape} '
-                             '([dim, Nx, Ny(, Nz)]: one vertex per pixel, its lower-left corner)'
-                             + (f' or {(len(X),) + tuple(np.asarray(X.shape[1:]) * self._subdivisions)} (all nodes)'
-                                if self._subdivisions.max() > 1 else ''))
+        dim = disc.domain_dimension
+        x = self._local_part(np.asarray(tensor_operations.to_host(coordinates), dtype=float), 'coordinates', (dim,),
+                             all_nodes=True)
+        all_nodes = x.shape[1:] != tuple(disc.fft.nb_subdomain_grid_pts)
         if phase is not None:
-            phase = np.asarray(tensor_operations.to_host(phase))
-            if phase.shape != X.shape[1:]:
-                raise ValueError(f'set_grid_deformation: phase of shape {phase.shape}, the grid needs {X.shape[1:]}')
+            phase = self._local_part(np.asarray(tensor_operations.to_host(phase)), 'phase', ())
 
         old_displacement = self.displacement.s.copy()
         if all_nodes:
             self._set_all_nodal_displacement(x - self.regular_node_coordinates())
         else:
-            self._set_nodal_displacement(x - X)
+            self._set_nodal_displacement(x - self.regular_vertex_coordinates())
 
         # F = I + grad_X d at the quadrature points, with the element's own gradient operator
         xp = tensor_operations.get_array_module(self.displacement.s)
@@ -226,7 +226,7 @@ class AdaptedGrid:
         self.F_inv.s[...] = xp.moveaxis(xp.linalg.inv(F), (-2, -1), (0, 1))
         self.J.s[...] = J
         self.min_J, self.max_J = min_J, max_J
-        self.phase = None if phase is None else xp.asarray(phase[tuple(self._pixel_index)])
+        self.phase = None if phase is None else xp.asarray(phase)
         self._map_hessian = None
         self._map_hourglass_strain = None
         self._nodal_volume_change = None
@@ -401,37 +401,65 @@ class AdaptedGrid:
     # ------------------------------------------------------------------
     # helpers
     # ------------------------------------------------------------------
+    def _local_part(self, array, name, leading, all_nodes=False):
+        """The part of ``array`` (``leading`` axes, then one entry per pixel) of the local pixels: ``array`` is the
+        local part or the whole grid; with ``all_nodes`` also with ``s`` entries per pixel and axis (all nodes of
+        an element with further nodes, :meth:`regular_node_coordinates`)."""
+        disc = self.discretization
+        local = np.asarray(disc.fft.nb_subdomain_grid_pts)
+        whole = np.asarray(disc.nb_of_pixels_global)
+        factors = [np.ones_like(local)]
+        if all_nodes and self._subdivisions.max() > 1:
+            factors.append(self._subdivisions)
+        for factor in factors:
+            if array.shape == tuple(leading) + tuple(local * factor):
+                return array
+            if array.shape == tuple(leading) + tuple(whole * factor):
+                start = np.asarray(disc.fft.subdomain_locations) * factor
+                return array[(slice(None),) * len(leading)
+                             + tuple(slice(a, a + n) for a, n in zip(start, local * factor))]
+        expected = [tuple(leading) + tuple(size * factor) for factor in factors for size in (local, whole)]
+        raise ValueError(f'set_grid_deformation: {name} of shape {array.shape}, the grid needs one of {expected} '
+                         '(the local pixels or the whole grid: one vertex per pixel, its lower-left corner'
+                         + (', or all nodes of the element)' if len(factors) > 1 else ')'))
+
     def _set_nodal_displacement(self, vertex_displacement):
-        """The grid displacement at the nodes of the local pixels from the displacement of the vertices
-        ``[dim, Nx, Ny(, Nz)]``: the vertex values, multilinear between the corners of the pixel for further nodes
-        (the mid-side and centre nodes of the biquadratic element)."""
+        """The grid displacement at the nodes of the local pixels from the displacement of their vertices
+        ``[dim, nx, ny(, nz)]``: the vertex values, multilinear between the corners of the pixel for further nodes
+        (the mid-side and centre nodes of the biquadratic element). The corners on the upper side of the local
+        pixels are the vertices of the next pixels, from the ghost layer (another MPI rank or, periodically, the
+        other side of the grid)."""
         disc = self.discretization
         dim = disc.domain_dimension
-        nb_pixels = np.reshape(disc.nb_of_pixels_global, (dim,) + (1,) * dim)
         xp = tensor_operations.get_array_module(self.displacement.s)
-        corner_displacement = {}
-        for n in range(disc.nb_nodes_per_pixel):
+        self.displacement.s[:, 0] = xp.asarray(vertex_displacement)         # node 0 of a pixel is its vertex
+        if disc.nb_nodes_per_pixel == 1:
+            return
+        disc.fft.communicate_ghosts(self.displacement)
+        left = self.displacement._cpp.collection.nb_ghosts_left
+        local = tuple(disc.fft.nb_subdomain_grid_pts)
+        vertices = self.displacement.sg[:, 0]                                # with the ghost layer
+        for n in range(1, disc.nb_nodes_per_pixel):
             t = self._node_position[:, n]
             d_n = 0.0
             for corner in itertools.product((0, 1), repeat=dim):
                 weight = np.prod([t[k] if corner[k] else 1.0 - t[k] for k in range(dim)])
-                if weight == 0.0:
-                    continue
-                if corner not in corner_displacement:
-                    index = (self._pixel_index + np.reshape(corner, (dim,) + (1,) * dim)) % nb_pixels
-                    corner_displacement[corner] = vertex_displacement[(slice(None), *index)]
-                d_n = d_n + weight * corner_displacement[corner]
-            self.displacement.s[:, n] = xp.asarray(d_n)
+                if weight != 0.0:
+                    window = tuple(slice(g + c, g + c + m) for g, c, m in zip(left, corner, local))
+                    d_n = d_n + weight * vertices[(slice(None),) + window]
+            self.displacement.s[:, n] = d_n
 
     def _set_all_nodal_displacement(self, node_displacement):
-        """The grid displacement at the nodes of the local pixels from that of all nodes ``[dim, s Nx, s Ny(, s Nz)]``
-        (:meth:`regular_node_coordinates` layout): node ``n`` of pixel ``i`` is the entry ``s (i + t_n)``."""
+        """The grid displacement at the nodes of the local pixels from that of all their nodes
+        ``[dim, s nx, s ny(, s nz)]`` (:meth:`regular_node_coordinates` layout): node ``n`` of local pixel ``i`` is
+        the entry ``s (i + t_n)``."""
         dim = self.discretization.domain_dimension
         xp = tensor_operations.get_array_module(self.displacement.s)
         s = np.reshape(self._subdivisions, (dim,) + (1,) * dim)
+        local_index = np.indices(tuple(self.discretization.fft.nb_subdomain_grid_pts))
         for n in range(self.discretization.nb_nodes_per_pixel):
             t = np.reshape(self._node_position[:, n], (dim,) + (1,) * dim)
-            index = np.rint(s * (self._pixel_index + t)).astype(int)
+            index = np.rint(s * (local_index + t)).astype(int)
             self.displacement.s[:, n] = xp.asarray(node_displacement[(slice(None), *index)])
 
     @staticmethod

@@ -63,12 +63,11 @@ def inside_shell(points):
 
 
 def effective_bulk_modulus(discretization, material):
-    """kappa_eff of the cell with the material index (0 core, 1 shell, 2 matrix) of every pixel [Nx, Ny], and the CG
-    iterations."""
+    """kappa_eff of the cell with the material index (0 core, 1 shell, 2 matrix) of every local pixel [nx, ny], and
+    the CG iterations."""
     C = discretization.get_material_data_size_field_mugrid(name='C')
-    local_material = material[tuple(discretization.fft.icoords)]                # the pixels of this MPI rank
     for index, C_phase in enumerate(stiffness):
-        C.s[..., local_material == index] = C_phase[..., np.newaxis, np.newaxis]
+        C.s[..., material == index] = C_phase[..., np.newaxis, np.newaxis]
 
     def K_fun(u, Ku):
         discretization.apply_system_matrix_mugrid(material_data_field=C, input_field_inxyz=u, output_field_inxyz=Ku,
@@ -101,21 +100,22 @@ for n in grid_sizes:
     errors['regular'].append(abs(kappa - kappa_3) / kappa_3)
     report = [f'regular {abs(kappa - kappa_3) / kappa_3:.2e} ({iterations} CG)']
 
-    # fitted grids: the adaptation method gives the vertices and the phase (shell or not) of every pixel; a pixel
-    # outside the shell is core or matrix by its centre on the fitted grid
+    # fitted grids: the adaptation method gives the vertices and the phase (shell or not) of every local pixel; a
+    # pixel outside the shell is core or matrix by its centre on the fitted grid
     adapted = domain.Discretization(cell, nb_of_pixels_global=(n, n), element_type='bilinear_rectangle',
                                     grid='adapted')
     for method in (grid_adaptation.snap, grid_adaptation.zecevic):
         x, phase = method(adapted, shell, cache=cache, verbose=False)
         adapted.grid.set_grid_deformation(x, phase=phase)
-        material = np.where(phase == 1, 1,
-                            np.where(grid_adaptation.pixel_phase(adapted, inside_shell, x=x) == 1, 0, 2))
+        material = np.where(phase == 1, 1, np.where(grid_adaptation.pixel_phase(adapted, inside_shell) == 1, 0, 2))
         kappa, iterations = effective_bulk_modulus(adapted, material)
         errors[method.__name__].append(abs(kappa - kappa_3) / kappa_3)
         report.append(f'{method.__name__} {abs(kappa - kappa_3) / kappa_3:.2e} ({iterations} CG, '
                       f'J in [{adapted.grid.min_J:.2f}, {adapted.grid.max_J:.2f}])')
-        if n == 32:
-            shown_grids[method.__name__] = (x - adapted.grid.regular_vertex_coordinates(), phase)
+        if n == 32:                                                     # the whole grid on rank 0, for the figure
+            shown_grids[method.__name__] = (
+                grid_adaptation.gather(adapted, x - adapted.grid.regular_vertex_coordinates()),
+                grid_adaptation.gather(adapted, phase))
     if rank == 0:
         print(f'{n:4d}^2  relative error of kappa_eff:  ' + ',  '.join(report))
 
@@ -125,7 +125,7 @@ if rank == 0:
         rates = np.log2(np.asarray(error[:-1]) / np.asarray(error[1:]))
         print(f'{name:8s} observed order of convergence (per halving of h): ' + ', '.join(f'{r:.2f}' for r in rates))
 
-# figure (on rank 0: x and phase are the whole grid on every rank)
+# figure
 if rank == 0 and len(shown_grids) == 2:
     import matplotlib.pyplot as plt
 
