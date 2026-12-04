@@ -229,9 +229,9 @@ material = material_models.NeoHookean(
 # ============================================================================
 macro_gradient_full_field = discretization.get_gradient_size_field(
     name='macro_gradient_full_field')
-grad_u_field = discretization.get_displacement_gradient_sized_field(name='grad_u')
-total_strain_field = discretization.get_displacement_gradient_sized_field(name='F')
-stress_field = discretization.get_displacement_gradient_sized_field(name='P')
+grad_u_field = discretization.get_gradient_size_field(name='grad_u')
+total_strain_field = discretization.get_gradient_size_field(name='F')
+stress_field = discretization.get_gradient_size_field(name='P')
 tangent_field = discretization.get_material_data_size_field_mugrid(name='C')
 energy_field = discretization.get_quad_field_scalar(name='energy_density')
 J_1qxyz = discretization.get_quad_field_scalar(name='J')
@@ -247,10 +247,10 @@ Bv_field = discretization.get_unknown_size_field(name='Bv_field')
 r_field = discretization.get_unknown_size_field(name='r_field')
 Pv_field = discretization.get_unknown_size_field(name='Pv_field')
 
-hess_u_ijkqxyz = discretization.get_displacement_hessian_size_field(name='hess_u')
+hess_u_ijkqxyz = discretization.get_hessian_size_field(name='hess_u')
 HtH_field = discretization.get_unknown_size_field(name='HtH')
-lap_u_inxyz = discretization.get_displacement_laplacian_at_quad_field(name='lap_u')
-LtL_field = discretization.get_displacement_sized_field(name='LtL')
+lap_u_inxyz = discretization.get_laplacian_size_field(name='lap_u')
+LtL_field = discretization.get_unknown_size_field(name='LtL')
 
 displacement_fluctuation_field = discretization.get_unknown_size_field(
     name='u_fluc')
@@ -313,9 +313,9 @@ def set_F(lam, u_field, out):
 # ============================================================================
 def add_regularization(x, out, scale=1.0):
     """out += scale * R x.  Ghosts of x must already be current."""
-    discretization.apply_hessian_operator_to_vector_field_mugrid(
+    discretization.apply_hessian_operator_mugrid(
         u_inxyz=x, hess_u_ijkqxyz=hess_u_ijkqxyz)
-    discretization.apply_hessian_operator_transposed_to_vector_field_mugrid(
+    discretization.apply_hessian_operator_transposed_mugrid(
         hess_u_ijkqxyz=hess_u_ijkqxyz, nodal_field_inxyz=HtH_field,
         apply_weights=True)
 

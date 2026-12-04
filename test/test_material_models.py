@@ -92,8 +92,8 @@ def test_linear_isotropic_elasticity_FD(discretization_fixture):
     rng = np.random.default_rng(0)
     dim = discretization_fixture.domain_dimension
 
-    strain_ijqxyz = discretization_fixture.get_strain_sized_field(name='strain_temp')
-    stress_ijqxyz = discretization_fixture.get_stress_sized_field(name='stress_temp')
+    strain_ijqxyz = discretization_fixture.get_gradient_size_field(name='strain_temp')
+    stress_ijqxyz = discretization_fixture.get_gradient_size_field(name='stress_temp')
     lam_1qxyz = discretization_fixture.get_quad_field_scalar(name='lam_temp')
     mu_1qxyz = discretization_fixture.get_quad_field_scalar(name='mu_temp')
 
@@ -110,7 +110,7 @@ def test_linear_isotropic_elasticity_FD(discretization_fixture):
     mu = mu_1qxyz.s[...]
 
     def energy_density(eps):
-        strain_perturbed_ijqxyz = discretization_fixture.get_strain_sized_field(name='strain_perturbed_ijqxyz')
+        strain_perturbed_ijqxyz = discretization_fixture.get_gradient_size_field(name='strain_perturbed_ijqxyz')
         strain_perturbed_ijqxyz.s[...] = eps
         material_models.linear_isotropic_elasticity_stress_from_strain_lame(strain_perturbed_ijqxyz, lam_1qxyz, mu_1qxyz, stress_ijqxyz)
         sigma = stress_ijqxyz.s[...]
@@ -151,8 +151,8 @@ def test_linear_isotropic_elasticity_FD_convergence(discretization_fixture):
     rng = np.random.default_rng(0)
     dim = discretization_fixture.domain_dimension
 
-    strain_ijqxyz = discretization_fixture.get_strain_sized_field(name='strain_temp')
-    stress_ijqxyz = discretization_fixture.get_stress_sized_field(name='stress_temp')
+    strain_ijqxyz = discretization_fixture.get_gradient_size_field(name='strain_temp')
+    stress_ijqxyz = discretization_fixture.get_gradient_size_field(name='stress_temp')
     lam_1qxyz = discretization_fixture.get_quad_field_scalar(name='lam_temp')
     mu_1qxyz = discretization_fixture.get_quad_field_scalar(name='mu_temp')
 
@@ -167,7 +167,7 @@ def test_linear_isotropic_elasticity_FD_convergence(discretization_fixture):
     mu_1qxyz.s[...] = rng.uniform(1.0, 5.0, size=(1,) + point_shape)
 
     def energy_density(eps):
-        strain_perturbed_ijqxyz = discretization_fixture.get_strain_sized_field(name='strain_perturbed_ijqxyz')
+        strain_perturbed_ijqxyz = discretization_fixture.get_gradient_size_field(name='strain_perturbed_ijqxyz')
         strain_perturbed_ijqxyz.s[...] = eps
         material_models.linear_isotropic_elasticity_stress_from_strain_lame(strain_perturbed_ijqxyz, lam_1qxyz, mu_1qxyz, stress_ijqxyz)
         sigma = stress_ijqxyz.s[...]
@@ -226,8 +226,8 @@ def test_LinearElastic_MaterialModelElasticity_(discretization_fixture):
     """
     rng = np.random.default_rng(0)
     dim = discretization_fixture.domain_dimension
-    strain_ijqxyz = discretization_fixture.get_strain_sized_field(name='strain_temp')
-    stress_ijqxyz = discretization_fixture.get_stress_sized_field(name='stress_temp')
+    strain_ijqxyz = discretization_fixture.get_gradient_size_field(name='strain_temp')
+    stress_ijqxyz = discretization_fixture.get_gradient_size_field(name='stress_temp')
     lam_11qxyz    = discretization_fixture.get_quad_field_scalar(name='lam_temp')
     mu_11qxyz     = discretization_fixture.get_quad_field_scalar(name='mu_temp')
 
@@ -250,7 +250,7 @@ def test_LinearElastic_MaterialModelElasticity_(discretization_fixture):
     )
 
     def energy_density(eps):
-        strain_perturbed_ijqxyz = discretization_fixture.get_strain_sized_field(
+        strain_perturbed_ijqxyz = discretization_fixture.get_gradient_size_field(
             name='strain_perturbed_ijqxyz'
         )
         strain_perturbed_ijqxyz.s[...] = eps
@@ -325,8 +325,8 @@ def test_NeoHookean_MaterialModelElasticity_(discretization_fixture):
     rng = np.random.default_rng(42)
     dim = discretization_fixture.domain_dimension
 
-    strain_ijqxyz = discretization_fixture.get_strain_sized_field(name='strain_temp')
-    stress_ijqxyz = discretization_fixture.get_stress_sized_field(name='stress_temp')
+    strain_ijqxyz = discretization_fixture.get_gradient_size_field(name='strain_temp')
+    stress_ijqxyz = discretization_fixture.get_gradient_size_field(name='stress_temp')
     tangent_ijklqxyz = discretization_fixture.get_material_data_size_field_mugrid(
         name='tangent_ijklqxyz'
     )
@@ -356,7 +356,7 @@ def test_NeoHookean_MaterialModelElasticity_(discretization_fixture):
 
     # --- Part A: Verify stress against dW/dF (sanity check, independent of contraction convention) ---
     def energy_density(F_test):
-        strain_perturbed_ijqxyz = discretization_fixture.get_strain_sized_field(
+        strain_perturbed_ijqxyz = discretization_fixture.get_gradient_size_field(
             name='strain_perturbed_ijqxyz'
         )
         strain_perturbed_ijqxyz.s[...] = F_test
@@ -393,10 +393,10 @@ def test_NeoHookean_MaterialModelElasticity_(discretization_fixture):
 
     # Compute dP via FD: dP = (P(F + h·dF_hat) - P(F - h·dF_hat)) / (2h)
     h_tangent = 1e-4
-    strain_plus = discretization_fixture.get_strain_sized_field(name='strain_plus')
-    strain_minus = discretization_fixture.get_strain_sized_field(name='strain_minus')
-    stress_plus = discretization_fixture.get_stress_sized_field(name='stress_plus')
-    stress_minus = discretization_fixture.get_stress_sized_field(name='stress_minus')
+    strain_plus = discretization_fixture.get_gradient_size_field(name='strain_plus')
+    strain_minus = discretization_fixture.get_gradient_size_field(name='strain_minus')
+    stress_plus = discretization_fixture.get_gradient_size_field(name='stress_plus')
+    stress_minus = discretization_fixture.get_gradient_size_field(name='stress_minus')
 
     strain_plus.s[...] = F + h_tangent * dF_hat
     strain_minus.s[...] = F - h_tangent * dF_hat
@@ -406,9 +406,9 @@ def test_NeoHookean_MaterialModelElasticity_(discretization_fixture):
 
     # Compute dP via tangent contraction: use the real apply_algorithmic_tangent
     material.get_algorithmic_tangent(strain_ijqxyz, tangent_ijklqxyz)
-    dF_hat_field = discretization_fixture.get_strain_sized_field(name='dF_hat_field')
+    dF_hat_field = discretization_fixture.get_gradient_size_field(name='dF_hat_field')
     dF_hat_field.s[...] = dF_hat
-    dP_tangent_field = discretization_fixture.get_stress_sized_field(name='dP_tangent')
+    dP_tangent_field = discretization_fixture.get_gradient_size_field(name='dP_tangent')
     material.apply_algorithmic_tangent(dF_hat_field, dP_tangent_field, tangent_ijklqxyz)
     dP_tangent = dP_tangent_field.s[...]
 
@@ -464,7 +464,7 @@ def _decoupled_neo_hookean_setup(discretization, rng, K=None, mu=None):
 
 def _random_F(discretization, rng, scale):
     dim = discretization.domain_dimension
-    shape = discretization.get_strain_sized_field(name='shape_probe').s.shape
+    shape = discretization.get_gradient_size_field(name='shape_probe').s.shape
     identity = np.eye(dim).reshape((dim, dim) + (1,) * (len(shape) - 2))
     perturbation = rng.normal(0.0, scale, size=shape)
     for _ in range(20):  # halve the perturbation where F is close to singular, until det F > 0.3 everywhere
@@ -486,14 +486,14 @@ def test_DecoupledNeoHookean_stress_and_tangent_FD(discretization_fixture, scale
     J = np.linalg.det(np.moveaxis(F, (0, 1), (-2, -1)))
     assert np.all(J > 0.2), 'test setup: random F must stay well invertible'
 
-    F_field = discretization_fixture.get_strain_sized_field(name='F_test')
-    P_field = discretization_fixture.get_stress_sized_field(name='P_test')
+    F_field = discretization_fixture.get_gradient_size_field(name='F_test')
+    P_field = discretization_fixture.get_gradient_size_field(name='P_test')
     F_field.s[...] = F
     material.get_stress(F_field, P_field)
     P = P_field.s[...].copy()
 
     def energy(F_test):
-        f = discretization_fixture.get_strain_sized_field(name='F_perturbed')
+        f = discretization_fixture.get_gradient_size_field(name='F_perturbed')
         f.s[...] = F_test
         W = discretization_fixture.get_quad_field_scalar(name='W_test')
         material.get_energy_density(f, W)
@@ -513,17 +513,17 @@ def test_DecoupledNeoHookean_stress_and_tangent_FD(discretization_fixture, scale
     material.get_algorithmic_tangent(F_field, A_field)
     for trial in range(3):  # several random directions
         dF_hat = rng.normal(0.0, 1.0, size=shape)
-        plus = discretization_fixture.get_strain_sized_field(name='F_plus')
-        minus = discretization_fixture.get_strain_sized_field(name='F_minus')
-        P_plus = discretization_fixture.get_stress_sized_field(name='P_plus')
-        P_minus = discretization_fixture.get_stress_sized_field(name='P_minus')
+        plus = discretization_fixture.get_gradient_size_field(name='F_plus')
+        minus = discretization_fixture.get_gradient_size_field(name='F_minus')
+        P_plus = discretization_fixture.get_gradient_size_field(name='P_plus')
+        P_minus = discretization_fixture.get_gradient_size_field(name='P_minus')
         plus.s[...] = F + h * dF_hat
         minus.s[...] = F - h * dF_hat
         material.get_stress(plus, P_plus)
         material.get_stress(minus, P_minus)
         dP_fd = (P_plus.s[...] - P_minus.s[...]) / (2 * h)
-        dF_field = discretization_fixture.get_strain_sized_field(name='dF_hat')
-        dP_field = discretization_fixture.get_stress_sized_field(name='dP_tangent')
+        dF_field = discretization_fixture.get_gradient_size_field(name='dF_hat')
+        dP_field = discretization_fixture.get_gradient_size_field(name='dP_tangent')
         dF_field.s[...] = dF_hat
         material.apply_algorithmic_tangent(dF_field, dP_field, A_field)
         np.testing.assert_allclose(dP_field.s[...], dP_fd, rtol=1e-6, atol=1e-6,
@@ -536,7 +536,7 @@ def test_DecoupledNeoHookean_major_symmetry(discretization_fixture):
     rng = np.random.default_rng(3)
     material, _, _ = _decoupled_neo_hookean_setup(discretization_fixture, rng)
     F, _ = _random_F(discretization_fixture, rng, 0.2)
-    F_field = discretization_fixture.get_strain_sized_field(name='F_test')
+    F_field = discretization_fixture.get_gradient_size_field(name='F_test')
     F_field.s[...] = F
     A_field = discretization_fixture.get_material_data_size_field_mugrid(name='A_test')
     material.get_algorithmic_tangent(F_field, A_field)
@@ -550,8 +550,8 @@ def test_DecoupledNeoHookean_reference_and_plane_strain(discretization_fixture):
     rng = np.random.default_rng(11)
     material, K_field, mu_field = _decoupled_neo_hookean_setup(discretization_fixture, rng)
     F, _ = _random_F(discretization_fixture, rng, 0.3)
-    F_field = discretization_fixture.get_strain_sized_field(name='F_test')
-    P_field = discretization_fixture.get_stress_sized_field(name='P_test')
+    F_field = discretization_fixture.get_gradient_size_field(name='F_test')
+    P_field = discretization_fixture.get_gradient_size_field(name='P_test')
     W_field = discretization_fixture.get_quad_field_scalar(name='W_test')
     F_field.s[...] = F
     material.get_energy_density(F_field, W_field)
@@ -568,10 +568,10 @@ def test_DecoupledNeoHookean_reference_state_and_linearization(discretization_fi
     dim = discretization_fixture.domain_dimension
     K, mu = 20.0, 10.0
     material, _, _ = _decoupled_neo_hookean_setup(discretization_fixture, rng, K=K, mu=mu)
-    F_field = discretization_fixture.get_strain_sized_field(name='F_test')
+    F_field = discretization_fixture.get_gradient_size_field(name='F_test')
     F_field.s[...] = np.eye(dim).reshape((dim, dim) + (1,) * (F_field.s.ndim - 2))
     W_field = discretization_fixture.get_quad_field_scalar(name='W_test')
-    P_field = discretization_fixture.get_stress_sized_field(name='P_test')
+    P_field = discretization_fixture.get_gradient_size_field(name='P_test')
     A_field = discretization_fixture.get_material_data_size_field_mugrid(name='A_test')
     material.get_energy_density(F_field, W_field)
     material.get_stress(F_field, P_field)
@@ -589,7 +589,7 @@ def test_DecoupledNeoHookean_rigid_rotation(discretization_fixture):
     rng = np.random.default_rng(9)
     dim = discretization_fixture.domain_dimension
     material, _, _ = _decoupled_neo_hookean_setup(discretization_fixture, rng)
-    F_field = discretization_fixture.get_strain_sized_field(name='F_test')
+    F_field = discretization_fixture.get_gradient_size_field(name='F_test')
     point_shape = F_field.s.shape[2:]
     if dim == 2:
         angle = rng.uniform(-np.pi, np.pi, size=point_shape)
@@ -600,7 +600,7 @@ def test_DecoupledNeoHookean_rigid_rotation(discretization_fixture):
         R = np.moveaxis(R.reshape(point_shape + (3, 3)), (-2, -1), (0, 1))
     F_field.s[...] = R
     W_field = discretization_fixture.get_quad_field_scalar(name='W_test')
-    P_field = discretization_fixture.get_stress_sized_field(name='P_test')
+    P_field = discretization_fixture.get_gradient_size_field(name='P_test')
     material.get_energy_density(F_field, W_field)
     material.get_stress(F_field, P_field)
     np.testing.assert_allclose(W_field.s[...], 0.0, atol=1e-12)

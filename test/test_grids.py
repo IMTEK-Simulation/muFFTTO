@@ -203,7 +203,7 @@ def test_patch_test_on_smooth_grid(problem, element, nb_pixels):
 def test_physical_weights_integrate_the_cell(element, nb_pixels):
     dim = len(nb_pixels)
     disc = make_mapped('conductivity', element, nb_pixels, smooth_map(SIZES[:dim], seed=3))
-    ones = disc.get_temperature_gradient_size_field(name='ones')
+    ones = disc.get_gradient_size_field(name='ones')
     ones.s[...] = 1.0
     volume = disc.integrate_over_cell_mugrid(ones)
     assert volume[0, 0] == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
@@ -672,11 +672,8 @@ HESSIAN_ELEMENTS = [('bilinear_rectangle', (8, 6)), ('biquadratic_rectangle', (6
 
 
 def hessian_operators(disc):
-    if disc.cell.problem_type == 'conductivity':
-        return (disc.get_temperature_hessian_size_field, disc.apply_hessian_operator_to_scalar_field_mugrid,
-                disc.apply_hessian_operator_transposed_to_scalar_field_mugrid)
-    return (disc.get_displacement_hessian_size_field, disc.apply_hessian_operator_to_vector_field_mugrid,
-            disc.apply_hessian_operator_transposed_to_vector_field_mugrid)
+    return (disc.get_hessian_size_field, disc.apply_hessian_operator_mugrid,
+            disc.apply_hessian_operator_transposed_mugrid)
 
 
 @pytest.mark.parametrize('element, nb_pixels', HESSIAN_ELEMENTS)
@@ -709,12 +706,12 @@ def test_hessian_of_an_affine_field_vanishes_on_mapped_grid(element, nb_pixels):
     A = np.random.default_rng(3).normal(size=(dim, dim))
     u = disc.get_unknown_size_field(name='u')
     u.s[...] = np.einsum('ij,jn...->in...', A, x) + 0.3
-    H = disc.get_displacement_hessian_size_field(name='H')
-    disc.apply_hessian_operator_to_vector_field_mugrid(u, H)
+    H = disc.get_hessian_size_field(name='H')
+    disc.apply_hessian_operator_mugrid(u, H)
     interior = (Ellipsis,) + (slice(0, -1),) * dim
-    reference = disc.get_displacement_hessian_size_field(name='H_reference')     # H_X u, for the scale
+    reference = disc.get_hessian_size_field(name='H_reference')     # H_X u, for the scale
     with disc.regular_grid():
-        disc.apply_hessian_operator_to_vector_field_mugrid(u, reference)
+        disc.apply_hessian_operator_mugrid(u, reference)
     assert np.abs(reference.s[interior]).max() > 1e-2                  # the map is curved
     np.testing.assert_allclose(H.s[interior], 0.0, atol=1e-11 * np.abs(reference.s).max())
 
@@ -728,8 +725,8 @@ def test_hessian_on_mapped_grid_equals_finite_differences_of_the_gradient():
     u = disc.get_unknown_size_field(name='u')
     u_nodes = np.random.default_rng(4).normal(size=nb_pixels)
     u.s[0, 0] = u_nodes
-    H = disc.get_temperature_hessian_size_field(name='H')
-    disc.apply_hessian_operator_to_scalar_field_mugrid(u, H)
+    H = disc.get_hessian_size_field(name='H')
+    disc.apply_hessian_operator_mugrid(u, H)
 
     L, h = np.asarray(SIZES[:2]), np.asarray(SIZES[:2]) / nb_pixels
     x_vertices = phi(disc.grid.regular_vertex_coordinates())
@@ -1370,11 +1367,11 @@ def test_hessian_laplacian_and_nodal_volume_cpu_and_gpu_agree(element, nb_pixels
         rng = np.random.default_rng(12)
         u, out = disc.get_unknown_size_field(name='u'), disc.get_unknown_size_field(name='out')
         u.s[...] = xp.asarray(rng.normal(size=u.s.shape))
-        H = disc.get_displacement_hessian_size_field(name='H')
-        disc.apply_hessian_operator_to_vector_field_mugrid(u, H)
+        H = disc.get_hessian_size_field(name='H')
+        disc.apply_hessian_operator_mugrid(u, H)
         H_u = to_host(H.s).copy()
         H.s[...] = xp.asarray(rng.normal(size=H.s.shape))
-        disc.apply_hessian_operator_transposed_to_vector_field_mugrid(H, out)
+        disc.apply_hessian_operator_transposed_mugrid(H, out)
         H_T = to_host(out.s).copy()
         L = laplacian_field(disc, 'L')
         disc.apply_laplacian_operator_mugrid(u, L)

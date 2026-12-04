@@ -729,168 +729,74 @@ class Discretization:
 
         self.fft.communicate_ghosts(field=div_u_fnxyz)
 
-    def _pull_hessian(self, u_inxyz, hess_u_ijkqxyz):
-        """Adapted grid: ``H_X u`` -> ``H_x u = F^-T [H_X u - grad_x u . H_X x] F^-1`` in place
-        (:meth:`muFFTTO.grids.AdaptedGrid.apply_hessian_pull`; the physical gradient into a work field)."""
-        gradient = self.get_custom_size_quad_field(f'hessian_gradient_{hess_u_ijkqxyz.s.shape[0]}',
-                                                   (hess_u_ijkqxyz.s.shape[0], self.domain_dimension))
-        self.apply_gradient_operator_mugrid(u_inxyz, gradient)
-        self.grid.apply_hessian_pull(hess_u_ijkqxyz, gradient)
-
-    def apply_hessian_operator_to_scalar_field_mugrid(self, u_inxyz, hess_u_ijkqxyz):
-        """Compute Hessian (second derivatives) of scalar field u at quadrature points.
+    def apply_hessian_operator_mugrid(self, u_inxyz, hess_u_ijkqxyz):
+        """Hessian (second derivatives) of a scalar or vector field ``u`` at the quadrature points.
 
         Parameters
         ----------
         u_inxyz : muGrid Field
-            Nodal scalar field [1, n, x, y, z].
+            Nodal field [i, n, x, y, z] (``i = 1`` for a scalar field).
         hess_u_ijkqxyz : muGrid Field
-            Output Hessian field at quadrature points [1, j, k, q, x, y, z] (modified in-place).
-
-        Returns
-        -------
-        None
+            Output ``H_ijk = d^2 u_i / dx_j dx_k`` at the quadrature points [i, j, k, q, x, y, z] (e.g. from
+            :meth:`get_hessian_size_field`), modified in place.
 
         Notes
         -----
-        ``H_jk = d^2 u / dx_j dx_k`` evaluated with the Hessian stencil
-        ``H_hess_at_pixel_deqnijk``. muGrid operators only support a single
-        output component axis, so the operator works on a flattened
-        ``[1, d*d, q, ...]`` scratch field (``'Hessian_u_flat'``) which is
-        reshaped into ``[1, d, d, q, ...]`` afterwards. Note that the
-        Hessian of standard linear elements vanishes inside an element;
-        the result depends entirely on the stencil provided by the element.
-        On an adapted grid (:mod:`muFFTTO.grids`) the Hessian with respect to
-        the physical coordinates, ``H_x u = F^-T [H_X u - grad_x u . H_X x] F^-1``.
+        Evaluated with the Hessian stencil ``H_hess_at_pixel_deqnijk``. A muGrid operator has a single output
+        component axis, so the operator writes the flattened pairs ``J = j d + k`` into a work field
+        ``[i, d*d, q, ...]``, which is then reshaped into ``[i, d, d, q, ...]``. The Hessian of linear elements
+        vanishes inside an element: the result depends entirely on the stencil of the element. On an adapted grid
+        (:mod:`muFFTTO.grids`) the Hessian with respect to the physical coordinates,
+        ``H_x u = F^-T [H_X u - grad_x u . H_X x] F^-1``. Collective (ghost exchange).
         """
-
-        # if the input is ndArray, create muGrid field out of it
         if isinstance(u_inxyz, np.ndarray):
             raise TypeError("apply_hessian_operator_mugrid does not support ndarray")
-
         dim = self.domain_dimension
-
-        # scratch field with the derivative pair flattened: [i,J,q,x,y,z], J = j*dim + k
-        hess_u_iJqxyz = self.get_temperature_hessian_size_field_mugrid_compatible(name='Hessian_u_flat')
-
+        hess_u_iJqxyz = self._flat_hessian_field(u_inxyz.s.shape[0])     # [i, J, q, x, y, z], J = j * dim + k
         self.fft.communicate_ghosts(field=u_inxyz)
-        # compute Hessian
-        self.hessian_op.apply(nodal_field=u_inxyz,
-                              quadrature_point_field=hess_u_iJqxyz)
-
-        # put it back to Hessian_ijkqxyz from Hessina_iJqxyz
-        # splitting axis 1 (J) into (j,k) is a pure view, no copy, even though
-        # .s is a strided window into the ghosted buffer
+        self.hessian_op.apply(nodal_field=u_inxyz, quadrature_point_field=hess_u_iJqxyz)
+        # splitting axis 1 (J) into (j, k) is a pure view, no copy, even though .s is a strided window into the
+        # ghosted buffer
         hess_u_ijkqxyz.s[...] = hess_u_iJqxyz.s.reshape(hess_u_iJqxyz.s.shape[0], dim, dim,
                                                         *hess_u_iJqxyz.s.shape[2:])
         if self.grid.is_adapted:
-            self._pull_hessian(u_inxyz, hess_u_ijkqxyz)
-
+            # adapted grid: H_x u = F^-T [H_X u - grad_x u . H_X x] F^-1 (AdaptedGrid.apply_hessian_pull), in place
+            gradient = self.get_custom_size_quad_field(f'hessian_gradient_{hess_u_ijkqxyz.s.shape[0]}',
+                                                       (hess_u_ijkqxyz.s.shape[0], dim))
+            self.apply_gradient_operator_mugrid(u_inxyz, gradient)
+            self.grid.apply_hessian_pull(hess_u_ijkqxyz, gradient)
         self.fft.communicate_ghosts(field=hess_u_ijkqxyz)
 
-    def apply_hessian_operator_to_vector_field_mugrid(self, u_inxyz, hess_u_ijkqxyz):
-        """Compute Hessian (second derivatives) of vector field u at quadrature points.
-
-        Parameters
-        ----------
-        u_inxyz : muGrid Field
-            Nodal vector field [i, n, x, y, z].
-        hess_u_ijkqxyz : muGrid Field
-            Output Hessian field at quadrature points [i, j, k, q, x, y, z] (modified in-place).
-
-        Returns
-        -------
-        None
-
-        Notes
-        -----
-        Component-wise version of
-        :meth:`apply_hessian_operator_to_scalar_field_mugrid`:
-        ``H_ijk = d^2 u_i / dx_j dx_k``, computed via the flattened
-        ``[d, d*d, q, ...]`` scratch field ``'Hessian_u_flat'`` (on an adapted
-        grid with respect to the physical coordinates, as there).
-        """
-
-        # if the input is ndArray, create muGrid field out of it
-        if isinstance(u_inxyz, np.ndarray):
-            raise TypeError("apply_hessian_operator_mugrid does not support ndarray")
-
-        dim = self.domain_dimension
-
-        # scratch field with the derivative pair flattened: [i,J,q,x,y,z], J = j*dim + k
-        hess_u_iJqxyz = self.get_displacement_hessian_size_field_mugrid_compatible(name='Hessian_u_flat')
-        self.fft.communicate_ghosts(field=u_inxyz)
-
-        # compute Hessian
-        self.hessian_op.apply(nodal_field=u_inxyz,
-                              quadrature_point_field=hess_u_iJqxyz)
-
-        # put it back to Hessian_ijkqxyz from Hessina_iJqxyz
-        # splitting axis 1 (J) into (j,k) is a pure view, no copy, even though
-        # .s is a strided window into the ghosted buffer
-        hess_u_ijkqxyz.s[...] = hess_u_iJqxyz.s.reshape(hess_u_iJqxyz.s.shape[0], dim, dim,
-                                                        *hess_u_iJqxyz.s.shape[2:])
-        if self.grid.is_adapted:
-            self._pull_hessian(u_inxyz, hess_u_ijkqxyz)
-
-        self.fft.communicate_ghosts(field=hess_u_ijkqxyz)
-
-    def apply_hessian_operator_transposed_to_scalar_field_mugrid(self, hess_u_ijkqxyz, nodal_field_inxyz,
-                                                                 apply_weights=True):
-        """Apply transposed Hessian operator to scalar field.
+    def apply_hessian_operator_transposed_mugrid(self, hess_u_ijkqxyz, nodal_field_inxyz, apply_weights=True):
+        """``H^T W h`` (without weights ``H^T h``), the transpose of :meth:`apply_hessian_operator_mugrid`.
 
         Parameters
         ----------
         hess_u_ijkqxyz : muGrid Field
-            Hessian field at quadrature points [i,j,k,q,x,y,z]
+            Field at the quadrature points [i, j, k, q, x, y, z] (``i = 1`` for a scalar unknown).
         nodal_field_inxyz : muGrid Field
-            Output nodal field [i,n,x,y,z]
-        apply_weights : bool
-            Apply quadrature weights if True
-
-        Returns
-        -------
-        None
-            Modifies nodal_field_inxyz in-place
+            Output nodal field [i, n, x, y, z], overwritten.
+        apply_weights : bool, optional
+            Multiply by the quadrature weights (default True).
 
         Notes
         -----
-        Computes ``H^T W h`` (or ``H^T h`` without weights), i.e.
-        ``f^n = sum_q w_q d^2N^n/dx_j dx_k (x_q) h_jk(x_q)`` -- the adjoint of
-        :meth:`apply_hessian_operator_to_scalar_field_mugrid`, used e.g. in
-        gradients of objectives that depend on second derivatives. On an
-        adapted grid the transpose of the physical Hessian with the physical
-        weights ``w_q J`` (:meth:`muFFTTO.grids.AdaptedGrid.hessian_fluxes`).
+        ``f_i^n = sum_q w_q d^2N^n/dx_j dx_k (x_q) h_ijk(x_q)``, used e.g. in the gradients of objectives that
+        depend on second derivatives. On an adapted grid the transpose of the physical Hessian with the physical
+        weights ``w_q J`` (:meth:`muFFTTO.grids.AdaptedGrid.hessian_fluxes`). Collective (ghost exchange).
         """
-
-        # if the input is ndArray, create muGrid field out of it
         if isinstance(nodal_field_inxyz, np.ndarray):
-            raise TypeError("apply_hessian_operator_mugrid does not support ndarray")
-
+            raise TypeError("apply_hessian_operator_transposed_mugrid does not support ndarray")
         dim = self.domain_dimension
-
-        # flatten the derivative pair into the muGrid-compatible layout:
-        # [i,j,k,q,x,y,z] -> [i,J,q,x,y,z],  J = j*dim + k
-        hess_u_iJqxyz = self.get_temperature_hessian_size_field_mugrid_compatible(name='Hessian_u_flat')
+        hess_u_iJqxyz = self._flat_hessian_field(hess_u_ijkqxyz.s.shape[0])     # [i, J, q, x, y, z], J = j * dim + k
         if self.grid.is_adapted:
             # adapted grid: H_x^T W_x tau = H_X^T W tau~ - B^T W [sigma . F^-T] (AdaptedGrid.hessian_fluxes)
             hess_u_ijkqxyz, sigma = self.grid.hessian_fluxes(hess_u_ijkqxyz, apply_weights=apply_weights)
         hess_u_iJqxyz.s[...] = hess_u_ijkqxyz.s.reshape(hess_u_ijkqxyz.s.shape[0], dim * dim,
                                                         *hess_u_ijkqxyz.s.shape[3:])
-
-        # get quadrature weights
-        if apply_weights:
-            weights = self.quadrature_weights
-        else:
-            weights = np.ones(self.quadrature_weights.shape)
-
-        # (the flattening (j,k) -> J was already done above; here we only refresh
-        #  the ghost layers of the flat field before the transposed stencil reads it)
-
-        self.fft.communicate_ghosts(field=hess_u_iJqxyz)
-        # apply H^transposed via the convolution operator
-        self.hessian_op.transpose(quadrature_point_field=hess_u_iJqxyz,
-                                  nodal_field=nodal_field_inxyz,
+        weights = self.quadrature_weights if apply_weights else np.ones(self.quadrature_weights.shape)
+        self.fft.communicate_ghosts(field=hess_u_iJqxyz)    # the transposed stencil reads the ghost layers
+        self.hessian_op.transpose(quadrature_point_field=hess_u_iJqxyz, nodal_field=nodal_field_inxyz,
                                   weights=weights)
         if self.grid.is_adapted:
             sigma = self.grid.apply_F_inv_transposed(sigma)
@@ -899,71 +805,12 @@ class Discretization:
             self.fft.communicate_ghosts(field=sigma)
             self.gradient_op.transpose(quadrature_point_field=sigma, nodal_field=correction, weights=weights)
             nodal_field_inxyz.s[...] -= correction.s
-
         self.fft.communicate_ghosts(field=nodal_field_inxyz)
 
-    def apply_hessian_operator_transposed_to_vector_field_mugrid(self, hess_u_ijkqxyz, nodal_field_inxyz,
-                                                                 apply_weights=True):
-        """Apply transposed Hessian operator to vector field.
-
-        Parameters
-        ----------
-        hess_u_ijkqxyz : muGrid Field
-            Hessian field at quadrature points [i,j,k,q,x,y,z]
-        nodal_field_inxyz : muGrid Field
-            Output nodal field [i,n,x,y,z]
-        apply_weights : bool
-            Apply quadrature weights if True
-
-        Returns
-        -------
-        None
-            Modifies nodal_field_inxyz in-place
-
-        Notes
-        -----
-        Vector version of
-        :meth:`apply_hessian_operator_transposed_to_scalar_field_mugrid`:
-        ``f_i^n = sum_q w_q d^2N^n/dx_j dx_k (x_q) h_ijk(x_q)`` (on an adapted
-        grid as there).
-        """
-        if isinstance(nodal_field_inxyz, np.ndarray):
-            raise TypeError("apply_hessian_operator_mugrid does not support ndarray")
-
-        dim = self.domain_dimension
-
-        # flatten the derivative pair into the muGrid-compatible layout:
-        # [i,j,k,q,x,y,z] -> [i,J,q,x,y,z],  J = j*dim + k
-        hess_u_iJqxyz = self.get_displacement_hessian_size_field_mugrid_compatible(name='Hessian_u_flat')
-        if self.grid.is_adapted:
-            # adapted grid: H_x^T W_x tau = H_X^T W tau~ - B^T W [sigma . F^-T] (AdaptedGrid.hessian_fluxes)
-            hess_u_ijkqxyz, sigma = self.grid.hessian_fluxes(hess_u_ijkqxyz, apply_weights=apply_weights)
-        hess_u_iJqxyz.s[...] = hess_u_ijkqxyz.s.reshape(hess_u_ijkqxyz.s.shape[0], dim * dim,
-                                                        *hess_u_ijkqxyz.s.shape[3:])
-
-        # get quadrature weights
-        if apply_weights:
-            weights = self.quadrature_weights
-        else:
-            weights = np.ones(self.quadrature_weights.shape)
-
-        # (the flattening (j,k) -> J was already done above; here we only refresh
-        #  the ghost layers of the flat field before the transposed stencil reads it)
-
-        self.fft.communicate_ghosts(field=hess_u_iJqxyz)
-        # apply H^transposed via the convolution operator
-        self.hessian_op.transpose(quadrature_point_field=hess_u_iJqxyz,
-                                  nodal_field=nodal_field_inxyz,
-                                  weights=weights)
-        if self.grid.is_adapted:
-            sigma = self.grid.apply_F_inv_transposed(sigma)
-            correction = self.get_custom_size_nodal_field(f'hessian_correction_{sigma.s.shape[0]}',
-                                                          (sigma.s.shape[0],))
-            self.fft.communicate_ghosts(field=sigma)
-            self.gradient_op.transpose(quadrature_point_field=sigma, nodal_field=correction, weights=weights)
-            nodal_field_inxyz.s[...] -= correction.s
-
-        self.fft.communicate_ghosts(field=nodal_field_inxyz)
+    def _flat_hessian_field(self, nb_components):
+        """work field [i, d*d, q, x, y, z] of the Hessian operator: the derivative pairs (j, k) flattened"""
+        return self.get_custom_size_quad_field(f'hessian_flat_{nb_components}',
+                                               (nb_components, self.domain_dimension ** 2))
 
     def apply_laplacian_operator_mugrid(self, u_inxyz, lap_u_ikqxyz):
         """Laplacian of a scalar or vector field u at the quadrature points.
@@ -974,23 +821,20 @@ class Discretization:
             Nodal field [i, n, x, y, z].
         lap_u_ikqxyz : muGrid Field
             Output ``Delta u_i = sum_j d^2 u_i / dx_j^2`` at the quadrature points [i, 1, q, x, y, z] (e.g. from
-            :meth:`get_displacement_laplacian_at_quad_field`), modified in place.
+            :meth:`get_laplacian_size_field`), modified in place.
 
         Notes
         -----
         On the regular grid the Laplacian stencil of the element (the operator ``self.laplacian``, which acts on
         the regular grid also if the grid is adapted); on an adapted grid (:mod:`muFFTTO.grids`) the trace of the
-        physical Hessian :meth:`apply_hessian_operator_to_vector_field_mugrid`. Collective (ghost exchange).
+        physical Hessian :meth:`apply_hessian_operator_mugrid`. Collective (ghost exchange).
         """
         if not self.grid.is_adapted:
             self.fft.communicate_ghosts(field=u_inxyz)
             self.laplacian.apply(nodal_field=u_inxyz, quadrature_point_field=lap_u_ikqxyz)
             return
         hessian = self._laplacian_hessian_field(lap_u_ikqxyz.s.shape[0])
-        if lap_u_ikqxyz.s.shape[0] == 1:
-            self.apply_hessian_operator_to_scalar_field_mugrid(u_inxyz, hessian)
-        else:
-            self.apply_hessian_operator_to_vector_field_mugrid(u_inxyz, hessian)
+        self.apply_hessian_operator_mugrid(u_inxyz, hessian)
         lap_u_ikqxyz.s[:, 0] = sum(hessian.s[:, j, j] for j in range(self.domain_dimension))
 
     def apply_laplacian_operator_transposed_mugrid(self, lap_ikqxyz, nodal_field_inxyz, apply_weights=True):
@@ -1010,10 +854,7 @@ class Discretization:
         hessian.s[...] = 0.0
         for j in range(self.domain_dimension):
             hessian.s[:, j, j] = lap_ikqxyz.s[:, 0]
-        if lap_ikqxyz.s.shape[0] == 1:
-            self.apply_hessian_operator_transposed_to_scalar_field_mugrid(hessian, nodal_field_inxyz, apply_weights)
-        else:
-            self.apply_hessian_operator_transposed_to_vector_field_mugrid(hessian, nodal_field_inxyz, apply_weights)
+        self.apply_hessian_operator_transposed_mugrid(hessian, nodal_field_inxyz, apply_weights)
 
     def _laplacian_hessian_field(self, rows):
         """work field [rows, d, d, q, x, y, z] of the Laplacian on an adapted grid"""
@@ -2403,453 +2244,49 @@ class Discretization:
 
         return integral
 
+    # ------------------------------------------------------------------ fields
+    # Every field comes from the field collection of the discretization, by name: asking again for an existing name
+    # returns the same field, with its content (a field is zero only when it is created). The work fields of the
+    # operators are reused that way (e.g. 'grad_field_temporary'), and two callers that use the same name share the
+    # memory. Shapes: the components first, then the sub-point (node n or quadrature point q) and the local pixels.
+
     def get_unknown_size_field(self, name):
-        """Create zero field with unknown shape.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero field with shape matching problem unknowns [f,n,x,y,z]
-
-        Notes
-        -----
-        Fields are registered by ``name`` in ``self.field_collection``. The
-        code throughout this module relies on repeated requests with the
-        same name returning the *same* (already existing) field -- e.g. the
-        scratch fields ``'grad_field_temporary'``. Such a field is only zero
-        on first creation and keeps its old content afterwards, and two
-        callers using the same name share memory. The same holds for all
-        ``get_*_field`` factories below.
-        """
-        u_inxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*self.cell.unknown_shape,),  # shape of components
-            sub_pt='nodal_points')  # sub-point type
-        return u_inxyz
-
-    def get_custom_size_nodal_field(self, name, shape):
-        """Create zero nodal field with custom shape.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-        shape : tuple
-            Shape of field components
-
-        Returns
-        -------
-        muGrid Field
-            Zero nodal field with specified shape
-        """
-        u_inxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=shape,  # shape of components
-            sub_pt='nodal_points')  # sub-point type
-
-        return u_inxyz
-
-    def get_custom_size_quad_field(self, name, shape):
-        """Create zero quadrature field with custom shape.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-        shape : tuple
-            Shape of field components
-
-        Returns
-        -------
-        muGrid Field
-            Zero quadrature field with specified shape
-        """
-        u_inxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=shape,  # shape of components
-            sub_pt='quad_points')  # sub-point type
-
-        return u_inxyz
+        """Nodal field of the unknown, ``[f, n, x, y(, z)]``: ``f = 1`` (temperature) or ``d`` (displacement)."""
+        return self.get_custom_size_nodal_field(name, self.cell.unknown_shape)
 
     def get_gradient_size_field(self, name):
-        """Create zero field for gradient of unknowns.
+        """Quadrature field of the gradient of the unknown (strain, stress, flux), ``[f, d, q, x, y(, z)]``."""
+        return self.get_custom_size_quad_field(name, self.cell.gradient_shape)
 
-        Parameters
-        ----------
-        name : str
-            Field name identifier
+    def get_hessian_size_field(self, name):
+        """Quadrature field of the Hessian of the unknown, ``[f, d, d, q, x, y(, z)]``."""
+        return self.get_custom_size_quad_field(name, (*self.cell.unknown_shape, self.domain_dimension,
+                                                      self.domain_dimension))
 
-        Returns
-        -------
-        muGrid Field
-            Zero gradient field at quadrature points [i,j,q,x,y,z]
-        """
-        grad_u_ijqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*self.cell.gradient_shape,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-        return grad_u_ijqxyz
-
-    def get_temperature_sized_field(self, name):
-        """Create zero temperature field (conductivity problem).
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero temperature field [1,n,x,y,z]
-        """
-        if not self.cell.problem_type == 'conductivity':
-            warnings.warn(
-                'Cell problem type is {}. But temperature sized field  is returned !!!'.format(self.cell.problem_type))
-
-        u_inxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*self.cell.unknown_shape,),  # shape of components
-            sub_pt='nodal_points'  # sub-point type
-        )
-
-        return u_inxyz
-
-    def get_scalar_field(self, name):
-        """Create zero scalar field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero scalar field [1,n,x,y,z]
-        """
-        return self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(1,),  # shape of components
-            sub_pt='nodal_points'  # sub-point type
-        )
-
-    def get_gradient_of_scalar_field(self, name):
-        """Create zero gradient of scalar field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero gradient field [1,d,q,x,y,z]
-        """
-        return self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(1, self.cell.domain_dimension,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-
-    def get_quad_field_scalar(self, name):
-        """Create zero quadrature scalar field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero scalar field at quadrature points [1,1,q,x,y,z]
-        """
-        return self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(1, 1),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-
-    def get_temperature_gradient_size_field(self, name):
-        """Create zero temperature gradient field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero gradient field [d,q,x,y,z]
-        """
-        if not self.cell.problem_type == 'conductivity':
-            warnings.warn(
-                'Cell problem type is {}. But temperature gradient  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-
-        # Get a tensor-field (for example to represent the heat gradient)
-
-        grad_u_ijqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*self.cell.gradient_shape,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-        return grad_u_ijqxyz
-
-    def get_temperature_hessian_size_field(self, name):
-        """Create zero temperature Hessian field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero Hessian field [1,d,d,q,x,y,z]
-        """
-        if not self.cell.problem_type == 'conductivity':
-            warnings.warn(
-                'Cell problem type is {}. But temperature Hessian  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-        shape_of_hessian_of_scalar = np.array([1, self.domain_dimension, self.domain_dimension],
-                                              dtype=int)
-        hess_u_ijkqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*shape_of_hessian_of_scalar,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-        return hess_u_ijkqxyz
-
-    def get_temperature_hessian_size_field_mugrid_compatible(self, name):
-        """Create zero temperature Hessian field (muGrid compatible layout).
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero Hessian field with flattened indices [1,d*d,q,x,y,z]
-        """
-        if not self.cell.problem_type == 'conductivity':
-            warnings.warn(
-                'Cell problem type is {}. But temperature Hessian  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-        shape_of_hessian_of_scalar = np.array([1, self.domain_dimension * self.domain_dimension],
-                                              dtype=int)
-        hess_u_iJqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*shape_of_hessian_of_scalar,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-        # her J is a composition of jk indices. J is flattened jk
-        return hess_u_iJqxyz
-
-    def get_displacement_hessian_size_field(self, name):
-        """Create zero displacement Hessian field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero Hessian field [d,d,d,q,x,y,z]
-        """
-        if not self.cell.problem_type == 'elasticity':
-            warnings.warn(
-                'Cell problem type is {}. But elasticity Hessian  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-        shape_of_hessian_of_scalar = np.array([self.domain_dimension, self.domain_dimension, self.domain_dimension],
-                                              dtype=int)
-        hess_u_ijkqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*shape_of_hessian_of_scalar,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-        return hess_u_ijkqxyz
-
-    def get_displacement_hessian_size_field_mugrid_compatible(self, name):
-        """Create zero displacement Hessian field (muGrid compatible layout).
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero Hessian field with flattened indices [d,d*d,q,x,y,z]
-        """
-        if not self.cell.problem_type == 'elasticity':
-            warnings.warn(
-                'Cell problem type is {}. But displacement Hessian  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-        shape_of_hessian_of_scalar = np.array([self.domain_dimension, self.domain_dimension * self.domain_dimension],
-                                              dtype=int)
-        hess_u_iJqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*shape_of_hessian_of_scalar,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-        # her J is a composition of jk indices. J is flattened jk
-        return hess_u_iJqxyz
-
-    def get_displacement_laplacian_at_quad_field(self, name):
-        """Create zero displacement Laplacian field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero Laplacian field [d,1,q,x,y,z]
-        """
-        if not self.cell.problem_type == 'elasticity':
-            warnings.warn(
-                'Cell problem type is {}. But elasticity Laplacian  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-
-        lap_u_ikqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(self.domain_dimension, 1,),  # shape of components # for temperature, it will be just 1,1
-            sub_pt='quad_points'  # sub-point type
-        )
-        return lap_u_ikqxyz
-
-    def get_displacement_sized_field(self, name):
-        """Create zero displacement field (elasticity problem).
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero displacement field [d,n,x,y,z]
-        """
-        if not self.cell.problem_type == 'elasticity':
-            warnings.warn(
-                'Cell problem type is {}. But displacement sized field  is returned !!!'.format(self.cell.problem_type))
-
-        u_inxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(self.cell.domain_dimension,),  # shape of components
-            sub_pt='nodal_points'  # sub-point type
-        )
-
-        return u_inxyz
-
-    def get_displacement_gradient_sized_field(self, name):
-        """Create zero displacement gradient (strain) field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero strain field [d,d,q,x,y,z]
-        """
-        if not self.cell.problem_type == 'elasticity':
-            warnings.warn(
-                'Cell problem type is {}. But displacement gradient  sized field  is returned !!!'.format(
-                    self.cell.problem_type))
-
-        # Get a tensor-field (for example to represent the strain)
-        grad_u_ijqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(self.cell.domain_dimension, self.cell.domain_dimension,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-
-        return grad_u_ijqxyz
-
-    def get_strain_sized_field(self, name):
-        """Create zero strain field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero strain field [d,d,q,x,y,z]
-        """
-        grad_u_ijqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(self.cell.domain_dimension, self.cell.domain_dimension,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-
-        return grad_u_ijqxyz
-
-    def get_stress_sized_field(self, name):
-        """Create zero stress field.
-
-        Parameters
-        ----------
-        name : str
-            Field name identifier
-
-        Returns
-        -------
-        muGrid Field
-            Zero stress field [d,d,q,x,y,z]
-        """
-        stress_ijqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(self.cell.domain_dimension, self.cell.domain_dimension,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
-
-        return stress_ijqxyz
+    def get_laplacian_size_field(self, name):
+        """Quadrature field of the Laplacian of the unknown, ``[f, 1, q, x, y(, z)]``."""
+        return self.get_custom_size_quad_field(name, (*self.cell.unknown_shape, 1))
 
     def get_material_data_size_field_mugrid(self, name):
-        """Create zero material data field.
+        """Quadrature field of the material tangent, ``[d, d, q, x, y(, z)]`` (conductivity) or
+        ``[d, d, d, d, q, x, y(, z)]`` (elasticity)."""
+        return self.get_custom_size_quad_field(name, self.cell.material_data_shape)
 
-        Parameters
-        ----------
-        name : str
-            Field name identifier
+    def get_scalar_field(self, name):
+        """Nodal scalar field ``[1, n, x, y(, z)]`` (e.g. a phase field or a density)."""
+        return self.get_custom_size_nodal_field(name, (1,))
 
-        Returns
-        -------
-        muGrid Field
-            Zero material data field at quadrature points
-        """
-        material_data_ijqxyz = self.field_collection.real_field(
-            name=name,  # name of the field
-            components=(*self.cell.material_data_shape,),  # shape of components
-            sub_pt='quad_points'  # sub-point type
-        )
+    def get_quad_field_scalar(self, name):
+        """Quadrature scalar field ``[1, 1, q, x, y(, z)]``."""
+        return self.get_custom_size_quad_field(name, (1, 1))
 
-        return material_data_ijqxyz
+    def get_custom_size_nodal_field(self, name, shape):
+        """Nodal field with the components ``shape``, ``[*shape, n, x, y(, z)]``."""
+        return self.field_collection.real_field(name=name, components=tuple(shape), sub_pt='nodal_points')
+
+    def get_custom_size_quad_field(self, name, shape):
+        """Quadrature field with the components ``shape``, ``[*shape, q, x, y(, z)]``."""
+        return self.field_collection.real_field(name=name, components=tuple(shape), sub_pt='quad_points')
 
     def assert_material_symmetry(self, material_data, minor=False, name='material data',
                                  rtol=1e-10):

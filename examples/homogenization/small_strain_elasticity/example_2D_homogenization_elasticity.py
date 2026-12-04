@@ -71,7 +71,7 @@ material = material_models.LinearElastic(discretization=discretization,
 material_data_field_C_0 = discretization.get_material_data_size_field_mugrid(name='elastic_tensor')
 
 # populate the field with C_0 material
-strain_ijqxyz = discretization.get_strain_sized_field( name='macro_gradient_field')
+strain_ijqxyz = discretization.get_gradient_size_field( name='macro_gradient_field')
 
 material.get_algorithmic_tangent(strain_ijqxyz, material_data_field_C_0)
 

@@ -622,8 +622,8 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field(discretization,
     # discretization.apply_quadrature_weights_on_gradient_field_mugrid(strain_ijqxyz)
 
     # gradient of adjoint_field
-    adjoint_field_gradient_ijqxyz = discretization.get_gradient_of_scalar_field(
-        name='adjoint_field_gradient_ijqxyz__pdapwpf')
+    adjoint_field_gradient_ijqxyz = discretization.get_custom_size_quad_field(
+        name='adjoint_field_gradient_ijqxyz__pdapwpf', shape=(1, discretization.domain_dimension))
     discretization.apply_gradient_operator_mugrid(u_inxyz=adjoint_field_inxyz,
                                                   grad_u_ijqxyz=adjoint_field_gradient_ijqxyz)
 

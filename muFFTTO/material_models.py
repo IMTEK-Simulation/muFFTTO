@@ -320,8 +320,8 @@ class NeoHookean(MaterialModelElasticity):
         mu   = self.mu.s[0, 0]    # shape [q, x, y, z]
 
         # allocate intermediate fields
-        Finv_ijqxyz   = self.discretization.get_strain_sized_field(name='Finv')
-        FinvT_ijqxyz  = self.discretization.get_strain_sized_field(name='FinvT')
+        Finv_ijqxyz   = self.discretization.get_gradient_size_field(name='Finv')
+        FinvT_ijqxyz  = self.discretization.get_gradient_size_field(name='FinvT')
         J_1qxyz       = self.discretization.get_quad_field_scalar(name='J')
         lnJ_1qxyz     = self.discretization.get_quad_field_scalar(name='lnJ')
 
@@ -372,8 +372,8 @@ class NeoHookean(MaterialModelElasticity):
         mu = self.mu.s[0, 0]
         dim = F.s.shape[0]
 
-        Finv_ijqxyz = self.discretization.get_strain_sized_field(name='Finv')
-        FinvT_ijqxyz = self.discretization.get_strain_sized_field(name='FinvT')
+        Finv_ijqxyz = self.discretization.get_gradient_size_field(name='Finv')
+        FinvT_ijqxyz = self.discretization.get_gradient_size_field(name='FinvT')
         J_1qxyz = self.discretization.get_quad_field_scalar(name='J')
         lnJ_1qxyz = self.discretization.get_quad_field_scalar(name='lnJ')
         term1_ijklqxyz = self.discretization.get_material_data_size_field_mugrid(name='term1')
@@ -444,8 +444,8 @@ class DecoupledNeoHookean(MaterialModelElasticity):
     def _kinematics(self, F):
         """(F^{-T}, J, ln J, J^{-2/3}, tr C) at every quadrature point; tr C includes C₃₃ = 1 in 2D."""
         dim = F.s.shape[0]
-        Finv_ijqxyz = self.discretization.get_strain_sized_field(name='Finv')
-        FinvT_ijqxyz = self.discretization.get_strain_sized_field(name='FinvT')
+        Finv_ijqxyz = self.discretization.get_gradient_size_field(name='Finv')
+        FinvT_ijqxyz = self.discretization.get_gradient_size_field(name='FinvT')
         J_1qxyz = self.discretization.get_quad_field_scalar(name='J')
         lnJ_1qxyz = self.discretization.get_quad_field_scalar(name='lnJ')
         inv2(F, Finv_ijqxyz)

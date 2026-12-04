@@ -281,7 +281,7 @@ def test_fd_check_of_whole_objective_function(discretization_fixture):
             rhs_inxyz=rhs
         )
 
-        displacement_field_u = discretization.get_displacement_sized_field(
+        displacement_field_u = discretization.get_unknown_size_field(
             name='displacement_field_in_objective'
         )
         displacement_field_u.s.fill(0)
@@ -308,7 +308,7 @@ def test_fd_check_of_whole_objective_function(discretization_fixture):
             target_stress_ij=target_stress_ij
         )
 
-        adjoint_field = discretization.get_displacement_sized_field(
+        adjoint_field = discretization.get_unknown_size_field(
             name='adjoint_field_in_objective'
         )
         adjoint_field.s.fill(0)
@@ -582,7 +582,7 @@ def test_fd_check_of_stress_equivalence_potential_wrt_phase_field_FE(discretizat
             output_nodal_field_fnxyz=Px
         )
 
-    displacement_u = discretization.get_displacement_sized_field(name='displacement_u')
+    displacement_u = discretization.get_unknown_size_field(name='displacement_u')
     displacement_u.s.fill(0)
     solvers.conjugate_gradients(
         comm=discretization.communicator,
@@ -683,7 +683,7 @@ def test_fd_check_of_stress_equivalence_potential_wrt_displacement_FE(discretiza
 
     target_stress = np.array([[1.0, 0.0], [0.0, 2.0]])
 
-    u_field = discretization.get_displacement_sized_field(name='u_field')
+    u_field = discretization.get_unknown_size_field(name='u_field')
     u_field.s[...] = np.random.rand(*u_field.s.shape)
 
     homog_stress = discretization.get_homogenized_stress_mugrid(
@@ -709,7 +709,7 @@ def test_fd_check_of_stress_equivalence_potential_wrt_displacement_FE(discretiza
     df_du_field.s[...] = 2 * df_du_field.s / np.sum(target_stress ** 2) / discretization.cell.domain_volume
 
     def eval_stress_from_u(u_arr):
-        u_temp = discretization.get_displacement_sized_field(name='u_temp')
+        u_temp = discretization.get_unknown_size_field(name='u_temp')
         u_temp.s[...] = u_arr
         h_stress = discretization.get_homogenized_stress_mugrid(
             material_data_field_ijklqxyz=mat_field,
@@ -760,10 +760,10 @@ def test_fd_check_of_adjoint_potential_wrt_phase_field_FE(discretization_fixture
         macro_gradient_field_ijqxyz=macro_gradient_field
     )
 
-    adjoint_field = discretization.get_displacement_sized_field(name='adjoint_field')
+    adjoint_field = discretization.get_unknown_size_field(name='adjoint_field')
     adjoint_field.s[...] = np.random.rand(*adjoint_field.s.shape)
 
-    u_field = discretization.get_displacement_sized_field(name='u_field')
+    u_field = discretization.get_unknown_size_field(name='u_field')
     u_field.s[...] = np.random.rand(*u_field.s.shape)
 
     dadjoint_drho = discretization.get_scalar_field(name='dadjoint_drho')
@@ -852,11 +852,11 @@ def test_fd_check_of_adjoint_potential_wrt_displacement_FE(discretization_fixtur
         macro_gradient_field_ijqxyz=macro_grad_field
     )
 
-    adjoint_field = discretization.get_displacement_sized_field(name='adjoint_field')
+    adjoint_field = discretization.get_unknown_size_field(name='adjoint_field')
     adjoint_field.s[...] = np.random.rand(*adjoint_field.s.shape)
     discretization.fft.communicate_ghosts(adjoint_field)
 
-    dg_du_analytical = discretization.get_displacement_sized_field(name='dg_du_analytical')
+    dg_du_analytical = discretization.get_unknown_size_field(name='dg_du_analytical')
     discretization.apply_system_matrix_mugrid(
         material_data_field=mat_field,
         input_field_inxyz=adjoint_field,
@@ -864,11 +864,11 @@ def test_fd_check_of_adjoint_potential_wrt_displacement_FE(discretization_fixtur
         formulation='small_strain'
     )
 
-    u_field = discretization.get_displacement_sized_field(name='u_field')
+    u_field = discretization.get_unknown_size_field(name='u_field')
     u_field.s[...] = np.random.rand(*u_field.s.shape)
 
     def eval_adjoint_from_u(u_arr):
-        u_temp = discretization.get_displacement_sized_field(name='u_temp')
+        u_temp = discretization.get_unknown_size_field(name='u_temp')
         u_temp.s[...] = u_arr
         stress_field = discretization.get_gradient_size_field(name='stress_temp')
         discretization.get_stress_field_mugrid(
@@ -947,7 +947,7 @@ def test_nullity_of_adjoint_potential(discretization_fixture ):
     def M_fun(x, Px):
         Px.s[...] = x.s
 
-    displacement_field = discretization.get_displacement_sized_field(name='displacement_field')
+    displacement_field = discretization.get_unknown_size_field(name='displacement_field')
     displacement_field.s.fill(0)
     solvers.conjugate_gradients(
         comm=discretization.communicator,
@@ -960,7 +960,7 @@ def test_nullity_of_adjoint_potential(discretization_fixture ):
         maxiter=50000,
     )
 
-    adjoint_field = discretization.get_displacement_sized_field(name='adjoint_field')
+    adjoint_field = discretization.get_unknown_size_field(name='adjoint_field')
     adjoint_field.s[...] = np.random.rand(*adjoint_field.s.shape)
 
     stress_field = discretization.get_gradient_size_field(name='stress_field')

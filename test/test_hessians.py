@@ -234,7 +234,7 @@ class TestHessianOperatorBasics:
     def test_hessian_reproduces_field_second_derivatives_2D_on_grid(self):
         """
         This test test if hassian operator can compute hessian on global fields
-          Test apply_hessian_operator_to_scalar_field_mugrid against 2D nodal polynomial values."""
+          Test apply_hessian_operator_mugrid against 2D nodal polynomial values."""
         domain_size = [4, 5]
         dim = len(domain_size)
         problem_type = 'conductivity'
@@ -253,16 +253,16 @@ class TestHessianOperatorBasics:
         X = nodal_coords.s[0, 0, :, :]
         Y = nodal_coords.s[1, 0, :, :]
 
-        u_inxyz = discretization.get_temperature_sized_field(name='u')
+        u_inxyz = discretization.get_unknown_size_field(name='u')
         # u(x, y) = 5*x*y + 2*x - 4*y + 7
         # bilinear elements represent this exactly, so
         #   d2u/dx2 = 0, d2u/dy2 = 0, d2u/dxdy = 5
         u_inxyz.s[0, 0, :, :] = 5.0 * X * Y + 2.0 * X - 4.0 * Y + 7.0
 
-        hess_u_ijkqxyz = discretization.get_temperature_hessian_size_field(name='Hessian_u')
+        hess_u_ijkqxyz = discretization.get_hessian_size_field(name='Hessian_u')
 
         discretization.fft.communicate_ghosts(field=u_inxyz)
-        discretization.apply_hessian_operator_to_scalar_field_mugrid(u_inxyz=u_inxyz,
+        discretization.apply_hessian_operator_mugrid(u_inxyz=u_inxyz,
                                                                      hess_u_ijkqxyz=hess_u_ijkqxyz)
 
         # symmetry in the derivative pair
@@ -283,7 +283,7 @@ class TestHessianOperatorBasics:
     def test_hessian_reproduces_field_second_derivatives_3D_on_grid(self):
         """
         This test test if hassian operator can compute hessian on global fields
-          Test apply_hessian_operator_to_scalar_field_mugrid against 3D nodal polynomial values."""
+          Test apply_hessian_operator_mugrid against 3D nodal polynomial values."""
         domain_size = [4, 5, 3]
         dim = len(domain_size)
         problem_type = 'conductivity'
@@ -303,7 +303,7 @@ class TestHessianOperatorBasics:
         Y = nodal_coords.s[1, 0, :, :, :]
         Z = nodal_coords.s[2, 0, :, :, :]
 
-        u_inxyz = discretization.get_temperature_sized_field(name='u')
+        u_inxyz = discretization.get_unknown_size_field(name='u')
         # u(x,y,z) = 5*x*y - 3*y*z + 2*x*z + 2*x - 4*y + 6*z + 7
         # trilinear elements represent this exactly, so
         #   d2u/dx2 = d2u/dy2 = d2u/dz2 = 0
@@ -311,10 +311,10 @@ class TestHessianOperatorBasics:
         u_inxyz.s[0, 0, :, :, :] = (5.0 * X * Y - 3.0 * Y * Z + 2.0 * X * Z
                                     + 2.0 * X - 4.0 * Y + 6.0 * Z + 7.0)
 
-        hess_u_ijkqxyz = discretization.get_temperature_hessian_size_field(name='Hessian_u')
+        hess_u_ijkqxyz = discretization.get_hessian_size_field(name='Hessian_u')
 
         discretization.fft.communicate_ghosts(field=u_inxyz)
-        discretization.apply_hessian_operator_to_scalar_field_mugrid(u_inxyz=u_inxyz,
+        discretization.apply_hessian_operator_mugrid(u_inxyz=u_inxyz,
                                                                      hess_u_ijkqxyz=hess_u_ijkqxyz)
 
         # symmetry in the derivative pair
@@ -346,7 +346,7 @@ class TestHessianOperatorBasics:
     def test_hessian_reproduces_field_second_derivatives_2D_on_grid_elasticity(self):
         """
         This test test if hassian operator can compute hessian on global fields
-          Test apply_hessian_operator_to_vector_field_mugrid against 2D nodal polynomial values."""
+          Test apply_hessian_operator_mugrid against 2D nodal polynomial values."""
         domain_size = [4, 5]
         dim = len(domain_size)
         problem_type = 'elasticity'
@@ -361,15 +361,15 @@ class TestHessianOperatorBasics:
         nodal_coords = discretization.get_nodal_points_coordinates()
         X = nodal_coords.s[0, 0, :, :]
         Y = nodal_coords.s[1, 0, :, :]
-        u_inxyz = discretization.get_displacement_sized_field(name='u')
+        u_inxyz = discretization.get_unknown_size_field(name='u')
         # u(x, y) = a*x*y + 2*x - 4*y + 7
         # bilinear elements represent this exactly, so
         #   d2u/dx2 = 0, d2u/dy2 = 0, d2u/dxdy = a
         u_inxyz.s[0, 0, :, :] = 5.0 * X * Y + 2.0 * X - 4.0 * Y + 7.0
         u_inxyz.s[1, 0, :, :] = 8.0 * X * Y + 2.0 * X - 4.0 * Y + 7.0
-        hess_u_ijkqxyz = discretization.get_displacement_hessian_size_field(name='Hessian_u')
+        hess_u_ijkqxyz = discretization.get_hessian_size_field(name='Hessian_u')
         discretization.fft.communicate_ghosts(field=u_inxyz)
-        discretization.apply_hessian_operator_to_vector_field_mugrid(u_inxyz=u_inxyz,
+        discretization.apply_hessian_operator_mugrid(u_inxyz=u_inxyz,
                                                                      hess_u_ijkqxyz=hess_u_ijkqxyz)
         # symmetry in the derivative pair
         assert np.allclose(hess_u_ijkqxyz.s[:, 0, 1], hess_u_ijkqxyz.s[:, 1, 0])
@@ -390,7 +390,7 @@ class TestHessianOperatorBasics:
     def test_hessian_reproduces_field_second_derivatives_3D_on_grid_elasticity(self):
         """
         This test test if hassian operator can compute hessian on global fields
-          Test apply_hessian_operator_to_vector_field_mugrid against 3D nodal polynomial values."""
+          Test apply_hessian_operator_mugrid against 3D nodal polynomial values."""
         domain_size = [4, 5, 3]
         dim = len(domain_size)
         problem_type = 'elasticity'
@@ -406,7 +406,7 @@ class TestHessianOperatorBasics:
         X = nodal_coords.s[0, 0, :, :, :]
         Y = nodal_coords.s[1, 0, :, :, :]
         Z = nodal_coords.s[2, 0, :, :, :]
-        u_inxyz = discretization.get_displacement_sized_field(name='u')
+        u_inxyz = discretization.get_unknown_size_field(name='u')
         # u(x,y,z) = a*x*y + b*y*z + c*x*z + 2*x - 4*y + 6*z + 7
         # trilinear elements represent this exactly, so
         #   d2u/dx2 = d2u/dy2 = d2u/dz2 = 0
@@ -417,9 +417,9 @@ class TestHessianOperatorBasics:
                                     + 2.0 * X - 4.0 * Y + 6.0 * Z + 7.0)
         u_inxyz.s[2, 0, :, :, :] = (-2.0 * X * Y + 4.0 * Y * Z + 7.0 * X * Z
                                     + 2.0 * X - 4.0 * Y + 6.0 * Z + 7.0)
-        hess_u_ijkqxyz = discretization.get_displacement_hessian_size_field(name='Hessian_u')
+        hess_u_ijkqxyz = discretization.get_hessian_size_field(name='Hessian_u')
         discretization.fft.communicate_ghosts(field=u_inxyz)
-        discretization.apply_hessian_operator_to_vector_field_mugrid(u_inxyz=u_inxyz,
+        discretization.apply_hessian_operator_mugrid(u_inxyz=u_inxyz,
                                                                      hess_u_ijkqxyz=hess_u_ijkqxyz)
         # symmetry in the derivative pair
         assert np.allclose(hess_u_ijkqxyz.s[:, 0, 1], hess_u_ijkqxyz.s[:, 1, 0])
@@ -486,21 +486,13 @@ class TestHessianOperatorBasics:
                                                element_type=element_type)
         rng = np.random.default_rng(0)
 
-        if problem_type == 'conductivity':
-            get_nodal = discretization.get_temperature_sized_field
-            get_hessian = discretization.get_temperature_hessian_size_field
-            apply_H = discretization.apply_hessian_operator_to_scalar_field_mugrid
-            apply_Ht = discretization.apply_hessian_operator_transposed_to_scalar_field_mugrid
-        else:
-            get_nodal = discretization.get_displacement_sized_field
-            get_hessian = discretization.get_displacement_hessian_size_field
-            apply_H = discretization.apply_hessian_operator_to_vector_field_mugrid
-            apply_Ht = discretization.apply_hessian_operator_transposed_to_vector_field_mugrid
+        apply_H = discretization.apply_hessian_operator_mugrid
+        apply_Ht = discretization.apply_hessian_operator_transposed_mugrid
 
-        u = get_nodal(name='u')
-        V = get_hessian(name='V')
-        Hu = get_hessian(name='Hu')
-        HtV = get_nodal(name='HtV')
+        u = discretization.get_unknown_size_field(name='u')
+        V = discretization.get_hessian_size_field(name='V')
+        Hu = discretization.get_hessian_size_field(name='Hu')
+        HtV = discretization.get_unknown_size_field(name='HtV')
 
         u.s[...] = rng.random(u.s.shape)
         V.s[...] = rng.random(V.s.shape)

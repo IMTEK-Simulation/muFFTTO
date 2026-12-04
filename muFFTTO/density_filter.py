@@ -254,7 +254,7 @@ class HelmholtzFilter:
         r_squared = helmholtz_filter_radius_to_length(self.radius) ** 2
         pixel_volume = float(np.prod(disc.pixel_size))
         nodal = disc.get_scalar_field(name=self.name + '_nodal')
-        gradient = disc.get_gradient_of_scalar_field(name=self.name + '_gradient')
+        gradient = disc.get_custom_size_quad_field(name=self.name + '_gradient', shape=(1, disc.domain_dimension))
         laplacian = disc.get_scalar_field(name=self.name + '_laplacian')
 
         def operator(x):                                      # (M + r^2 K) x

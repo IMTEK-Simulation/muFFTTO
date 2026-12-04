@@ -438,11 +438,13 @@ through the interpolation).
 
 All fields are `muGrid.Field` objects from
 `Discretization.field_collection` (real space) or `ffield_collection`
-(Fourier space). Factories:
-`get_unknown_size_field`, `get_gradient_size_field`,
-`get_material_data_size_field_mugrid`, `get_scalar_field` (`[1, n, x, y]`),
-`get_quad_field_scalar` (`[1, 1, q, x, y]`), `get_strain_sized_field`,
-`get_displacement_gradient_sized_field`, and others.
+(Fourier space). Factories, one per shape: `get_unknown_size_field`
+(`[f, n, x, y]`), `get_gradient_size_field` (`[f, d, q, x, y]`),
+`get_hessian_size_field` (`[f, d, d, q, x, y]`), `get_laplacian_size_field`
+(`[f, 1, q, x, y]`), `get_material_data_size_field_mugrid`, `get_scalar_field`
+(`[1, n, x, y]`), `get_quad_field_scalar` (`[1, 1, q, x, y]`), and
+`get_custom_size_nodal_field` / `get_custom_size_quad_field` for any other
+components.
 
 * `field.s` is a NumPy view of the locally owned data (no ghosts).
   `field.sg` includes the ghost layers.
@@ -1633,7 +1635,8 @@ Variable names carry their array layout as a suffix. For example,
 |---|---|---|
 | unknown, rhs, adjoint | `[f, n, x, y(, z)]` | `get_unknown_size_field` |
 | phase field / nodal scalar | `[1, n, x, y(, z)]` | `get_scalar_field` |
-| gradient / strain / stress / flux | `[f, d, q, x, y(, z)]` | `get_gradient_size_field`, `get_strain_sized_field`, `get_stress_sized_field` |
+| gradient / strain / stress / flux | `[f, d, q, x, y(, z)]` | `get_gradient_size_field` |
+| Hessian / Laplacian of the unknown | `[f, d, d, q, x, y(, z)]` / `[f, 1, q, x, y(, z)]` | `get_hessian_size_field` / `get_laplacian_size_field` |
 | scalar at quadrature points ($\lambda$, $\mu$, $\det F$, $\rho(x_q)$) | `[1, 1, q, x, y(, z)]` | `get_quad_field_scalar` |
 | conductivity tensor | `[d, d, q, x, y(, z)]` | `get_material_data_size_field_mugrid` |
 | stiffness / tangent | `[d, d, d, d, q, x, y(, z)]` | `get_material_data_size_field_mugrid` |

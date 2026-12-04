@@ -132,13 +132,13 @@ def test_neo_hookean_tangent_is_dP_ij_dF_kl(element_type, nb_pixels, domain_size
     mu.s[...] = rng.uniform(0.5, 2.0, mu.s.shape)
     material = material_models.NeoHookean(discretization=disc, lam_1qxyz=lam, mu_1qxyz=mu)
 
-    F = disc.get_strain_sized_field(name='F_nh')
+    F = disc.get_gradient_size_field(name='F_nh')
     F.s[...] = spread(np.eye(d), F) + rng.normal(0, 0.15, F.s.shape)  # non-symmetric F
     A = disc.get_material_data_size_field_mugrid(name='A_nh')
     material.get_algorithmic_tangent(F, A)
 
-    P = disc.get_stress_sized_field(name='P_nh')
-    F_shift = disc.get_strain_sized_field(name='F_shift_nh')
+    P = disc.get_gradient_size_field(name='P_nh')
+    F_shift = disc.get_gradient_size_field(name='F_shift_nh')
     h = 1e-6
     for k, l in np.ndindex(d, d):
         F_shift.s[...] = F.s
@@ -161,7 +161,7 @@ def test_linear_elastic_tangent_has_all_symmetries():
     lam.s[...] = 1.3
     mu.s[...] = 0.7
     material = material_models.LinearElastic(discretization=disc, lam_1qxyz=lam, mu_1qxyz=mu)
-    eps = disc.get_strain_sized_field(name='eps_le')
+    eps = disc.get_gradient_size_field(name='eps_le')
     C = disc.get_material_data_size_field_mugrid(name='C_le')
     material.get_algorithmic_tangent(eps, C)
     disc.assert_material_symmetry(C, minor=True)  # must not raise
@@ -180,12 +180,12 @@ def test_system_matrix_and_rhs_with_anisotropic_material(element_type, nb_pixels
     C = disc.get_material_data_size_field_mugrid(name='C_aniso')
     C.s[...] = spread(anisotropic_stiffness(d, rng), C) * rng.uniform(0.5, 2.0, C.s.shape[4:])
 
-    u = disc.get_displacement_sized_field(name='u_aniso')
-    v = disc.get_displacement_sized_field(name='v_aniso')
+    u = disc.get_unknown_size_field(name='u_aniso')
+    v = disc.get_unknown_size_field(name='v_aniso')
     u.s[...] = rng.normal(size=u.s.shape)
     v.s[...] = rng.normal(size=v.s.shape)
-    Ku = disc.get_displacement_sized_field(name='Ku_aniso')
-    Kv = disc.get_displacement_sized_field(name='Kv_aniso')
+    Ku = disc.get_unknown_size_field(name='Ku_aniso')
+    Kv = disc.get_unknown_size_field(name='Kv_aniso')
     disc.apply_system_matrix_mugrid(material_data_field=C, input_field_inxyz=u,
                                     output_field_inxyz=Ku, formulation='small_strain')
     disc.apply_system_matrix_mugrid(material_data_field=C, input_field_inxyz=v,
@@ -195,7 +195,7 @@ def test_system_matrix_and_rhs_with_anisotropic_material(element_type, nb_pixels
     g = disc.get_gradient_size_field(name='g_explicit')
     disc.apply_gradient_operator_symmetrized_mugrid(u_inxyz=u, grad_u_ijqxyz=g)
     g.s[...] = np.einsum('ijkl...,kl...->ij...', C.s, g.s)
-    expected = disc.get_displacement_sized_field(name='Ku_explicit')
+    expected = disc.get_unknown_size_field(name='Ku_explicit')
     disc.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=g, div_u_fnxyz=expected,
                                                    apply_weights=True)
     np.testing.assert_allclose(Ku.s, expected.s, rtol=1e-12, atol=1e-12)
@@ -208,7 +208,7 @@ def test_system_matrix_and_rhs_with_anisotropic_material(element_type, nb_pixels
     E = 0.5 * (E + E.T)
     E_field = disc.get_gradient_size_field(name='E_aniso')
     disc.get_macro_gradient_field_mugrid(macro_gradient_ij=E, macro_gradient_field_ijqxyz=E_field)
-    f = disc.get_displacement_sized_field(name='f_aniso')
+    f = disc.get_unknown_size_field(name='f_aniso')
     disc.get_rhs_mugrid(material_data_field_ijklqxyz=C, macro_gradient_field_ijqxyz=E_field, rhs_inxyz=f)
     g.s[...] = np.einsum('ijkl...,kl...->ij...', C.s, E_field.s)
     disc.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=g, div_u_fnxyz=expected,
@@ -224,7 +224,7 @@ def test_homogenized_stress_of_homogeneous_cell_is_column_kl(element_type, nb_pi
     C_const = anisotropic_stiffness(d, np.random.default_rng(5))
     C = disc.get_material_data_size_field_mugrid(name='C_homog')
     C.s[...] = spread(C_const, C)
-    u = disc.get_displacement_sized_field(name='u_homog')  # zero fluctuation solves the cell problem
+    u = disc.get_unknown_size_field(name='u_homog')  # zero fluctuation solves the cell problem
     E_field = disc.get_gradient_size_field(name='E_homog')
     for k, l in np.ndindex(d, d):
         E = np.zeros((d, d))
@@ -335,7 +335,7 @@ def test_elasticity_sensitivity_with_anisotropic_material(element_type, nb_pixel
 
         rhs = disc.get_unknown_size_field(name='rhs_state')
         disc.get_rhs_mugrid(C, E_field, rhs)
-        u = disc.get_displacement_sized_field(name='u_state')
+        u = disc.get_unknown_size_field(name='u_state')
         u.s.fill(0)
         solvers.conjugate_gradients(comm=disc.communicator, fc=disc.field_collection, hessp=K,
                                            b=rhs, x=u, P=identity_preconditioner, tol=1e-10, maxiter=20000)
@@ -346,7 +346,7 @@ def test_elasticity_sensitivity_with_anisotropic_material(element_type, nb_pixel
         return weight * to.compute_stress_equivalence_potential(solve_state(rho_values)[2], target)
 
     K, u, stress = solve_state(rho.s.copy())
-    adjoint = disc.get_displacement_sized_field(name='lambda_sens')
+    adjoint = disc.get_unknown_size_field(name='lambda_sens')
     sensitivity = to.sensitivity_stress_and_adjoint_FE_NEW(
         disc, C1, C0, u, adjoint, E_field, rho, target, stress,
         identity_preconditioner, K, p, weight, cg_tol=1e-10)[0]

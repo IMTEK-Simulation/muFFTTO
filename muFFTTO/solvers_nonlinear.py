@@ -175,11 +175,11 @@ def solve_finite_strain_newton_cg(
                                          name='displacement_fluctuation_field')
     displacement_increment_field   = discretization.get_unknown_size_field(
                                          name='displacement_increment_field')
-    strain_fluc_field              = discretization.get_displacement_gradient_sized_field(
+    strain_fluc_field              = discretization.get_gradient_size_field(
                                          name='strain_fluctuation_field')
-    total_strain_field             = discretization.get_displacement_gradient_sized_field(
+    total_strain_field             = discretization.get_gradient_size_field(
                                          name='total_strain_field')
-    stress_field                   = discretization.get_displacement_gradient_sized_field(
+    stress_field                   = discretization.get_gradient_size_field(
                                          name='stress_field')
     tangent_field                  = discretization.get_material_data_size_field_mugrid(
                                          name='tangent_field')

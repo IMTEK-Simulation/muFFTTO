@@ -844,8 +844,8 @@ def compute_gradient_of_phase_field_potential(discretization, phase_field_1nxyz)
     # Output: potential [1]
     # phase field gradient potential = int (  (grad(rho))^2 )    dx
     # (re) allocate field  for gradient
-    phase_field_gradient_ijqxyz = discretization.get_gradient_of_scalar_field(
-        name='compute_gradient_of_phase_field_potential')
+    phase_field_gradient_ijqxyz = discretization.get_custom_size_quad_field(
+        name='compute_gradient_of_phase_field_potential', shape=(1, discretization.domain_dimension))
     phase_field_gradient_ijqxyz.s.fill(0)
 
     discretization.fft.communicate_ghosts(phase_field_1nxyz)
@@ -897,8 +897,9 @@ def partial_derivative_of_gradient_of_phase_field_potential(discretization,
     #
     #  (D rho, D I) ==  ( D I, D rho) and thus  == I D_t D rho
     # I try to implement it in the way = 2/eta (int I D_t D rho )
-    phase_field_grad_1jqxyz = discretization.get_gradient_of_scalar_field(
-        name='temporary_partial_derivative_of_gradient_of_phase_field_potential')
+    phase_field_grad_1jqxyz = discretization.get_custom_size_quad_field(
+        name='temporary_partial_derivative_of_gradient_of_phase_field_potential',
+        shape=(1, discretization.domain_dimension))
 
     # D rho : nodal -> quadrature-point gradient [1, d, q, x, y(, z)] (physical gradient on adapted grids)
     discretization.apply_gradient_operator_mugrid(u_inxyz=phase_field_1nxyz,
@@ -1047,7 +1048,7 @@ def partial_derivative_of_objective_function_stress_equivalence_wrt_phase_field_
 
     # compute strain field from to displacement and macro gradient
     # shared scratch (see Discretization.apply_system_matrix_mugrid): nothing below uses it
-    strain_ijqxyz = discretization.get_displacement_gradient_sized_field(name='grad_field_temporary')
+    strain_ijqxyz = discretization.get_gradient_size_field(name='grad_field_temporary')
     discretization.apply_gradient_operator_symmetrized_mugrid(u_inxyz=displacement_field_fnxyz,
                                                               grad_u_ijqxyz=strain_ijqxyz)
     strain_ijqxyz.s[...] += macro_gradient_field_ijqxyz.s
@@ -1117,7 +1118,7 @@ def adjoint_potential(discretization,
     # apply quadrature weights
 
     # B^T W sigma (the weak divergence; on adapted grids with the physical gradient and weights)
-    force_field_inxyz = discretization.get_displacement_sized_field(
+    force_field_inxyz = discretization.get_unknown_size_field(
         name='force_field_inxyz_in_adjoint_potential_temporary')
     discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=stress_field_ijqxyz,
                                                              div_u_fnxyz=force_field_inxyz,
@@ -1218,7 +1219,7 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field_FE(discretization,
     # compute strain field from to displacement and macro gradient
     # -> stress_ijqxyz = dC/drho : (E + grad^s u)  ("stress derivative")
     # shared scratch (see Discretization.apply_system_matrix_mugrid); get_stress_field_mugrid writes into it directly
-    stress_ijqxyz = discretization.get_displacement_gradient_sized_field(name='grad_field_temporary')
+    stress_ijqxyz = discretization.get_gradient_size_field(name='grad_field_temporary')
 
     discretization.get_stress_field_mugrid(
         material_data_field_ijklqxyz=dmaterial_data_field_drho_ijklqxyz,
@@ -1232,7 +1233,7 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field_FE(discretization,
     # discretization.apply_quadrature_weights_on_gradient_field_mugrid(strain_ijqxyz)
 
     # gradient of adjoint_field
-    adjoint_field_gradient_ijqxyz = discretization.get_displacement_gradient_sized_field(
+    adjoint_field_gradient_ijqxyz = discretization.get_gradient_size_field(
         name='grad_field_temporary_2')        # second shared scratch, alive together with the first
     # g = B^T W sigma uses the full gradient operator, so lambda^T dg/drho
     # contracts the full gradient of lambda with dsigma/drho

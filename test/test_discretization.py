@@ -61,9 +61,9 @@ def test_2D_gradients_linear_conductivity():
         du_fun_4 = lambda x: 4 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 3 + 0 * y
 
-        temperature = discretization.get_temperature_sized_field(name='temperature')
-        temperature_gradient = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(name='anal_gradient_of_temp')
+        temperature = discretization.get_unknown_size_field(name='temperature')
+        temperature_gradient = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(name='anal_gradient_of_temp')
 
         temperature.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
                                                nodal_coordinates.s[1, 0, :, :])
@@ -114,12 +114,12 @@ def test_2D_mugrid_gradients_linear_conductivity():
         du_fun_4 = lambda x: 4 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 3 + 0 * y
 
-        # temperature = discretization.get_temperature_sized_field(name='temperature')
-        # temperature_gradient = discretization.get_temperature_gradient_size_field()
+        # temperature = discretization.get_unknown_size_field(name='temperature')
+        # temperature_gradient = discretization.get_gradient_size_field()
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
@@ -172,16 +172,16 @@ def test_2D_mugrid_Noperator():
         du_fun_4 = lambda x: 4 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 3 + 0 * y
 
-        # temperature = discretization.get_temperature_sized_field(name='temperature')
-        # temperature_gradient = discretization.get_temperature_gradient_size_field()
+        # temperature = discretization.get_unknown_size_field(name='temperature')
+        # temperature_gradient = discretization.get_gradient_size_field()
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        nnu_inxyz = discretization.get_temperature_sized_field(name='nnu_inxyz')
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        nnu_inxyz = discretization.get_unknown_size_field(name='nnu_inxyz')
 
         u_iqnxyz = discretization.get_quad_field_scalar(name='temp_at_quads')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
 
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
@@ -220,7 +220,7 @@ def test_repro_broadcasting_error():
         # Shape is (2, 2, nb_quad, nx, ny)
         # weights shape is (nb_quad,)
 
-        div_field = discretization.get_displacement_sized_field(name='div')
+        div_field = discretization.get_unknown_size_field(name='div')
 
         # This should trigger the error if weights are not broadcasted correctly
         discretization.apply_gradient_transposed_operator_mugrid(
@@ -253,9 +253,9 @@ def test_3D_gradients_linear_conductivity():
         du_fun_3 = lambda y: 3 + 0 * y
         du_fun_0 = lambda z: 5 + 0 * z
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :, :],
@@ -309,9 +309,9 @@ def test_2D_gradients_bilinear_conductivity():
         du_fun_4 = lambda y: y  # np.cos(x)
         du_fun_3 = lambda x: x
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
@@ -372,11 +372,11 @@ def test_2D_gradients_linear_elasticity():
             du_fun_4 = lambda y: 4  # np.cos(x)
             du_fun_3 = lambda x: 3
 
-            u_inxyz = discretization.get_displacement_sized_field(name='displacement')
-            grad_u_ijqxyz = discretization.get_displacement_gradient_sized_field(
+            u_inxyz = discretization.get_unknown_size_field(name='displacement')
+            grad_u_ijqxyz = discretization.get_gradient_size_field(
                 name='gradient_of_displacement')
 
-            displacement_gradient_anal = discretization.get_displacement_gradient_sized_field(
+            displacement_gradient_anal = discretization.get_gradient_size_field(
                 name='anal_gradient_of_disp')
 
             u_inxyz.s[direction, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, :, :],
@@ -436,11 +436,11 @@ def test_2D_gradients_transposed_linear_conductivity():
         du_fun_4 = lambda x: 3 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 4 + 0 * y
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(
             name='gradient_of_temp')
 
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, :, :],
@@ -450,7 +450,7 @@ def test_2D_gradients_transposed_linear_conductivity():
 
         discretization.apply_gradient_operator_mugrid(u_inxyz, grad_u_ijqxyz)
 
-        div_flux_inxyz = discretization.get_temperature_sized_field(name='div_flux')
+        div_flux_inxyz = discretization.get_unknown_size_field(name='div_flux')
 
         discretization.apply_gradient_transposed_operator_mugrid(
             gradient_field_ijqxyz=grad_u_ijqxyz,
@@ -515,10 +515,10 @@ def test_2D_gradients_transposed_linear_elasticity():
             du_fun_4 = lambda x: 3 + 0 * x  # np.cos(x)
             du_fun_3 = lambda y: 4 + 0 * y
 
-            u_inxyz = discretization.get_displacement_sized_field(name='displacement')
-            grad_u_ijqxyz = discretization.get_displacement_gradient_sized_field(
+            u_inxyz = discretization.get_unknown_size_field(name='displacement')
+            grad_u_ijqxyz = discretization.get_gradient_size_field(
                 name='gradient_of_displacement')
-            grad_u_ijqxyz_anal = discretization.get_displacement_gradient_sized_field(
+            grad_u_ijqxyz_anal = discretization.get_gradient_size_field(
                 name='anal_gradient_of_disp')
 
             # assign displacement field
@@ -530,7 +530,7 @@ def test_2D_gradients_transposed_linear_elasticity():
 
             discretization.apply_gradient_operator_mugrid(u_inxyz, grad_u_ijqxyz)
             # copute grad transpose
-            force_inxyz_mugrid = discretization.get_displacement_sized_field(name='force')
+            force_inxyz_mugrid = discretization.get_unknown_size_field(name='force')
 
             discretization.apply_gradient_transposed_operator_mugrid(
                 gradient_field_ijqxyz=grad_u_ijqxyz,
@@ -1017,12 +1017,12 @@ def test_1Q_gradient_linear_field():
     quad_coords = disc.get_quad_points_coordinates()
 
     a, b, c = 4.0, 3.0, 5.0
-    u = disc.get_temperature_sized_field(name='u')
+    u = disc.get_unknown_size_field(name='u')
     u.s[0, 0] = (a * nodal_coords.s[0, 0]
                  + b * nodal_coords.s[1, 0]
                  + c * nodal_coords.s[2, 0])
 
-    grad_u = disc.get_temperature_gradient_size_field(name='grad_u')
+    grad_u = disc.get_gradient_size_field(name='grad_u')
     disc.apply_gradient_operator_mugrid(u, grad_u)
 
     # exclude periodic boundary pixels (last in each direction)

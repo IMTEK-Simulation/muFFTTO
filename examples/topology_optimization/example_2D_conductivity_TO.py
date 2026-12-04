@@ -96,8 +96,8 @@ for load_case in range(nb_load_cases):
         print(f'Load case {load_case}: target flux = {target_fluxes[load_case].tolist()}')
 
 # Optimization state variables
-temperature_field_load_case = [discretization.get_temperature_sized_field(name=f'u_{i}') for i in range(nb_load_cases)]
-adjoint_field_load_case = [discretization.get_temperature_sized_field(name=f'adj_{i}') for i in range(nb_load_cases)]
+temperature_field_load_case = [discretization.get_unknown_size_field(name=f'u_{i}') for i in range(nb_load_cases)]
+adjoint_field_load_case = [discretization.get_unknown_size_field(name=f'adj_{i}') for i in range(nb_load_cases)]
 
 p = 2  # SIMP penalty exponent
 double_well_depth_test = 1

@@ -311,7 +311,7 @@ load case. `:124` sets $p = 2$ and `:139` sets $w = \texttt{weight}/L$.
 * **Physics** (`:14, 18`): `problem_type = 'conductivity'`. The script imports
   `topology_optimization_conductivity as topology_optimization`, which re-exports the same
   phase-field functions. The unknown is a scalar temperature fluctuation
-  (`get_temperature_sized_field`, `:105-106`). Material tensors are $2\times2$
+  (`get_unknown_size_field`, `:98-99`). Material tensors are $2\times2$
   (`:57-61`, contrast $10^{-4}$). `K_fun` uses no `formulation` argument (`:196-199`).
 * **Load cases** (`:76-79`): two unit temperature gradients, $\mathbf e_1$ and $\mathbf e_2$.
   **Target** (`:88-99`): $\mathbb C_t = \mathrm{diag}(0.5, 0.1)$, so the target fluxes are

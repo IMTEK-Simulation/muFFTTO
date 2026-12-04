@@ -201,7 +201,7 @@ def test_domain_api_reproduces_the_hand_built_cantilever():
     solid = ScaledMaterial([(by_hand.get_quad_field_scalar(name='solid'), C)])
     solid.terms[0][0].s[...] = ((ix >= vacuum) & (ix < vacuum + beam[0]) & (iy >= vacuum)
                                 & (iy < vacuum + beam[1]))[np.newaxis, np.newaxis, np.newaxis]
-    clamp = by_hand.get_displacement_sized_field(name='clamp')
+    clamp = by_hand.get_unknown_size_field(name='clamp')
     clamp.s[...] = 0
     clamp.s[:, 0, in_x & (iy == vacuum)] = 1
     top = in_x & (iy == vacuum + beam[1])
