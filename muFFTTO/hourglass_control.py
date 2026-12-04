@@ -43,6 +43,25 @@ H is a muGrid ``GenericLinearOperator`` (stencil [4 modes, 1 quadrature point, 1
 the discretization: GPU and MPI work exactly as for the gradient operator. ``Discretization`` creates one
 ``HourglassControl`` for the element ``'trilinear_hexahedron_1Q_hg'`` and ``apply_system_matrix_mugrid`` adds K_hg u;
 the Jacobi diagonal and Green's reference operator, both built from ``apply_system_matrix_mugrid``, include it.
+
+Adapted grids
+-------------
+On an adapted grid (:mod:`muFFTTO.grids`, ``x = X + d``) a voxel is a general hexahedron. Two changes keep the
+control consistent (Flanagan & Belytschko's gamma vectors):
+
+* hourglass strain   q~ = H u - grad_x u . H x       (grad_x u = (B u) F^-1 at the voxel centre, H x = H d)
+
+  The base vectors h are orthogonal to the linear fields of X, but a linear field of the physical coordinates,
+  u = G x, has H u = G H x, nonzero in every voxel that is not a parallelepiped. The correction removes it:
+  q~(G x) = G H x - G H x = 0, so the control still never acts on constant (physical) strain, and right-hand
+  sides and homogenised stresses stay without hourglass terms. Its transpose is
+  H~^T Q = H^T Q - B^T [(Q (H x)^T) . F^-T].
+* mode stiffness     kappa~_{i alpha} = sum_{D, E} M_alpha[D, E] C~_{i D i E},   C~ = J F^-1 C F^-T
+
+  the kappa of the pulled-back tangent C~: the hourglass energy of the voxel as the parallelepiped spanned by its
+  centre Jacobian F (exact for parallelepiped voxels, where H x = 0).
+
+Inside ``Discretization.regular_grid()`` the control is that of the regular grid.
 """
 import itertools
 
@@ -98,12 +117,23 @@ class HourglassControl:
         self.strain = discretization.field_collection.real_field(
             name='hourglass_strain_temporary', components=(self.nb_components, 4), sub_pt='quad_points')
         self.force = discretization.get_unknown_size_field(name='hourglass_force_temporary')
+        self._gradient = None             # adapted grids: grad_x u at the voxel centre, and the correction force
+        self._correction = None
 
     # ---------------------------------------------------------------- mode stiffness of a material
     def _kappa_of_tensor(self, C, xp):
-        """kappa[i, alpha, ...] of a tensor C[d, d, d, d, ...] (elasticity) or A[d, d, ...] (conductivity)"""
+        """kappa[i, alpha, ...] of a tensor C[d, d, d, d, ...] (elasticity) or A[d, d, ...] (conductivity). On an
+        adapted grid the kappa of the pulled-back tangent C~_{iDiE} = J F^-1_Dd C_{idie} F^-1_Ee: a field
+        [i, alpha, q, x, y, z], also for a constant C."""
         M = xp.asarray(self.M)
-        if C.ndim >= 4 and C.shape[:4] == (3, 3, 3, 3):
+        elasticity = C.ndim >= 4 and C.shape[:4] == (3, 3, 3, 3)
+        grid = self.discretization.grid
+        if grid.is_adapted:
+            C_ide = xp.stack([C[i, :, i, :] for i in range(3)]) if elasticity else C[np.newaxis]   # [i, d, e, ...]
+            pattern = 'ideq...,Ddq...,Eeq...,q...->iDEq...' if C_ide.ndim > 3 else 'ide,Ddq...,Eeq...,q...->iDEq...'
+            C_ide = xp.einsum(pattern, C_ide, grid.F_inv.s, grid.F_inv.s, grid.J.s)
+            return xp.einsum('ade,ide...->ia...', M, C_ide)
+        if elasticity:
             C_diag = xp.stack([C[i, :, i, :] for i in range(3)])        # C_{i d i e}: [i, d, e, ...]
             return xp.einsum('ade,ide...->ia...', M, C_diag)
         return xp.einsum('ade,de...->a...', M, C)[np.newaxis]          # conductivity: one component
@@ -114,8 +144,9 @@ class HourglassControl:
         xp = tensor_operations.get_array_module(self.strain.s)
         over_space = (...,) + (np.newaxis,) * (self.discretization.domain_dimension + 1)     # q, x, y, z
 
-        def eps_kappa_constant(tensor):                                 # [i, alpha, 1, 1, 1, 1]
-            return self.eps * self._kappa_of_tensor(xp.asarray(tensor_operations.to_host(tensor)), xp)[over_space]
+        def eps_kappa_constant(tensor):                     # [i, alpha, 1, 1, 1, 1] (adapted grid: [i, alpha, q, x, y, z])
+            kappa = self._kappa_of_tensor(xp.asarray(tensor_operations.to_host(tensor)), xp)
+            return self.eps * (kappa[over_space] if kappa.ndim == 2 else kappa)
 
         if hasattr(material, 'terms'):                                  # ScaledMaterial: sum_k s_k(x) kappa(C_k)
             total = None
@@ -135,17 +166,17 @@ class HourglassControl:
         lambda^T (dK/drho_q) u at every quadrature point (no quadrature weight)"""
         fft = self.discretization.fft
         fft.communicate_ghosts(u_field)
-        self.operator.apply(nodal_field=u_field, quadrature_point_field=self.strain)
+        self._apply(u_field)
         q_u = self.strain.s.copy()
         fft.communicate_ghosts(lambda_field)
-        self.operator.apply(nodal_field=lambda_field, quadrature_point_field=self.strain)
+        self._apply(lambda_field)
         return (self.stiffness(material_derivative) * q_u * self.strain.s).sum(axis=(0, 1))
 
     def _scale_by_stiffness(self, material):
         """strain *= eps kappa(material), in place. A one-term ScaledMaterial s(x) C_0 (the usual case) needs no
         temporary: eps kappa = s(x) times a 3 x 4 constant, applied as two in-place products."""
         terms = getattr(material, 'terms', None)
-        if terms is not None and len(terms) == 1:
+        if terms is not None and len(terms) == 1 and not self.discretization.grid.is_adapted:
             xp = tensor_operations.get_array_module(self.strain.s)
             scale, tensor = terms[0]
             scale = material._scale_array(scale)
@@ -166,19 +197,57 @@ class HourglassControl:
         else:
             self.strain.s[...] *= self.stiffness(material)
 
+    # ---------------------------------------------------------------- the hourglass strain and its transpose
+    def _apply(self, u_field):
+        """self.strain = the hourglass strain of ``u_field`` (its ghosts valid): H u; on an adapted grid
+        q~ = H u - grad_x u . H x (see the module docstring)"""
+        self.operator.apply(nodal_field=u_field, quadrature_point_field=self.strain)
+        grid = self.discretization.grid
+        if grid.is_adapted:
+            gradient = self._adapted_grid_fields()[0]
+            self.discretization.gradient_op.apply(nodal_field=u_field, quadrature_point_field=gradient)
+            grid.apply_F_inv(gradient)                                  # grad_x u at the voxel centre
+            xp = tensor_operations.get_array_module(self.strain.s)
+            self.strain.s[...] -= xp.einsum('idq...,daq...->iaq...', gradient.s, grid.map_hourglass_strain())
+
+    def _apply_transposed(self):
+        """self.force = the transpose of :meth:`_apply` applied to self.strain (its ghosts valid): H^T Q; on an
+        adapted grid H^T Q - B^T [(Q (H x)^T) . F^-T]. The ghosts of the force are not valid afterwards."""
+        self.operator.transpose(quadrature_point_field=self.strain, nodal_field=self.force, weights=[1.0])
+        grid = self.discretization.grid
+        if grid.is_adapted:
+            disc = self.discretization
+            flux, correction = self._adapted_grid_fields()
+            xp = tensor_operations.get_array_module(self.strain.s)
+            flux.s[...] = xp.einsum('iaq...,daq...->idq...', self.strain.s, grid.map_hourglass_strain())
+            flux = grid.apply_F_inv_transposed(flux)                    # a work field of the grid
+            disc.fft.communicate_ghosts(flux)
+            disc.gradient_op.transpose(quadrature_point_field=flux, nodal_field=correction, weights=[1.0])
+            self.force.s[...] -= correction.s
+
+    def _adapted_grid_fields(self):
+        """the gradient-sized and the nodal work field of the adapted-grid correction (allocated at first use)"""
+        if self._gradient is None:
+            disc = self.discretization
+            self._gradient = disc.get_custom_size_quad_field('hourglass_gradient_temporary',
+                                                             (self.nb_components, disc.domain_dimension))
+            self._correction = disc.get_unknown_size_field(name='hourglass_correction_temporary')
+        return self._gradient, self._correction
+
     # ---------------------------------------------------------------- K_hg u
     def add_stiffness(self, material, input_field, output_field, exchange_ghosts=True):
-        """output += H^T (eps kappa(material)) H input   (collective: ghost exchange)
+        """output += H^T (eps kappa(material)) H input   (collective: ghost exchange; adapted grids: H~, kappa~)
 
         ``exchange_ghosts=False``: the caller has just exchanged the ghosts of ``input_field`` and does not read
-        the ghosts of ``output_field`` -- only the exchange of the hourglass strain remains (one instead of three)."""
+        the ghosts of ``output_field`` -- only the exchange of the hourglass strain remains (one instead of three;
+        on an adapted grid also that of the correction flux)."""
         fft = self.discretization.fft
         if exchange_ghosts:
             fft.communicate_ghosts(input_field)
-        self.operator.apply(nodal_field=input_field, quadrature_point_field=self.strain)       # q = H u
-        self._scale_by_stiffness(material)                                                      # eps kappa q
+        self._apply(input_field)                                        # q = H u
+        self._scale_by_stiffness(material)                              # eps kappa q
         fft.communicate_ghosts(self.strain)
-        self.operator.transpose(quadrature_point_field=self.strain, nodal_field=self.force, weights=[1.0])
+        self._apply_transposed()                                        # H^T eps kappa q
         if exchange_ghosts:
             fft.communicate_ghosts(self.force)
         linalg.axpy(1.0, self.force, output_field)

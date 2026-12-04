@@ -3,6 +3,81 @@ This file lists all changes to the code
 Unreleased
 ----------
 
+* Adapted grids, step A1 of the restructuring: `Discretization(..., grid='regular' | 'adapted')`.
+  The adaptation is separate from the discretization: `grid='adapted'` starts as the regular grid, and
+  `disc.grid.set_grid_deformation(x, phase=None)` moves its vertices to `x` (from any algorithm), as often as needed.
+  - New `muFFTTO/grids.py`: `RegularGrid` (default) and `AdaptedGrid` (`set_grid_deformation`, which checks
+    `J > 0` and leaves the grid unchanged otherwise; `regular_vertex_coordinates()`; `F_inv`, `J`, `min_J`,
+    `max_J`; `phase` of the local pixels).
+  - `grid_adaptation.zecevic(disc, geometry, ...)` and `grid_adaptation.snap(...)` return the vertex coordinates and
+    the pixel phase of an interface-fitted grid for a discretization (computed on rank 0 and broadcast).
+  - The gradient operator, its transpose, the interpolation transpose and the quadrature weights include the grid
+    map (`grad_x = grad_X . F^-1`, `W_x = W J`), so the system matrix, right-hand side, stresses, energies and the
+    explicit-stress operators act on the physical grid, for small and finite strain (Newton-CG converges
+    quadratically on adapted grids). The macroscopic gradient is physical (`u = E . x + u~`).
+    Results on regular grids are bit-identical.
+  - The Green preconditioner keeps the operator of the regular grid (`Discretization.regular_grid()`); the Jacobi
+    and Green-Jacobi diagonal is that of the physical `K`.
+  - Removed `get_rhs_mugrid_deformed_grid`, `get_homogenized_stress_mugrid_deformed_grid` and
+    `apply_system_matrix_mugrid_deformed_grid` (step A2): the plain methods act on the grid of the discretization.
+    The two `examples/grid_adaptation/*_transformed_grid.py` examples use `set_grid_deformation` and give the
+    former results; `docs/theory.md` section 8 describes the new design.
+  - Hessian operators, hourglass control, sparse assembly and the two-sided error bounds raised
+    `NotImplementedError` on adapted grids; they followed in step A5 (below).
+  - The topology-optimization functions use the operators of the discretization instead of its stencils.
+  - Fixed `geometry.circle_inclusion` for point lists `[2, N]` (as `grid_adaptation` passes them).
+  - Example `examples/grid_adaptation/example_2D_adapted_grid_elasticity.py` (one discretization adapted with two
+    methods), tests `test/test_grids.py`.
+
+* Adapted grids, step A3: all five preconditioners work on adapted grids (`docs/theory.md` section 8.5).
+  - `Dual`: the dual of the pulled-back tangent, `C_ref S~ C_ref` with the pulled-back compliance
+    `S~ = F^T C^-1 F / J` (new `AdaptedGrid.pull_back_compliance`), applied with the stiffness of the regular grid.
+    A `ScaledMaterial` still needs no update. Unchanged (bit-identical) on regular grids.
+  - `multigrid.Multigrid` on adapted grids: every level holds a full tangent (`tensor_material`, the default on
+    adapted grids), the fine level the pulled-back tangent of `s C_0` (its operator is the physical `K`), the
+    coarse levels its average; `lmax` by power iteration (new default `lmax=None`: `'bound'` on regular grids,
+    `'power'` with a tensor material); MPI agglomeration passes the tangent on. Not with the fused operator or
+    single precision (hourglass control: step A5).
+  - `multigrid.Multigrid` with `bilinear_rectangle`: the coarse Gauss point in quadrant (i, j) takes the mean of the
+    fine pixel (2I+i, 2J+j), as the octant rule in 3D. Before, the triangle rule was applied and two of the four
+    coarse Gauss points had no material. Elements with several nodes per pixel raise `NotImplementedError`.
+  - `AdaptedGrid.pull_back_tangent` accepts a `ScaledMaterial`.
+  - After `set_grid_deformation`: `update` Jacobi, Green-Jacobi and Dual, `setup()` the multigrid.
+  - Example `examples/grid_adaptation/example_2D_adapted_grid_preconditioners.py` (the five preconditioners on a
+    fitted grid, the same effective stiffness); tests in `test/test_grids.py` (on a fitted grid, F = I equals the
+    regular grid, 2 MPI ranks with the agglomerated coarse levels, GPU) and the Q1 case of `test/test_multigrid.py`.
+
+* Adapted grids, step A5: every operator of the library acts on the physical grid (`docs/theory.md` section 8.6).
+  On a new adapted grid (F = I) each equals the operator of the regular grid (the density filter: for linear
+  triangles); results on regular grids are bit-identical.
+  - Hessian operators (scalar, vector, transposed): the physical Hessian `H_x u = F^-T [H_X u - grad_x u . H_X x]
+    F^-1` (new `AdaptedGrid.map_hessian`, `apply_hessian_pull`, `hessian_fluxes`).
+  - New `Discretization.apply_laplacian_operator_mugrid` and `apply_laplacian_operator_transposed_mugrid`: the
+    Laplacian stencil of the element on the regular grid, the trace of the physical Hessian on an adapted grid.
+    The raw stencils `disc.laplacian`, `disc.gradient_op`, `disc.hessian_op` act on the regular grid.
+  - Hourglass control of `trilinear_hexahedron_1Q_hg` on adapted grids (Flanagan-Belytschko correction
+    `q~ = H u - grad_x u . H x`, mode stiffness of the pulled-back tangent; new `AdaptedGrid.map_hourglass_strain`),
+    with all five preconditioners, also the multigrid. On curved grids the one-point element does not pass the
+    patch test (`docs/known_issues.md`).
+  - `SparseAssembly` on adapted grids: the tangent of the physical gradient, pulled back (the matrix-free `K`).
+  - `apply_quadrature_weights_conductivity` with the physical weights; `integrate_field` and
+    `integrate_flux_field` accept weights per quadrature point.
+  - New `AdaptedGrid.nodal_volume_change()` (`J_n`): the nodal double well of the topology optimization weights
+    every node with it; the hourglass part of the adjoint sensitivity uses the physical weights. The analytical
+    double-well functions raise `NotImplementedError` on adapted grids. Sensitivities checked by finite
+    differences on mapped grids (elasticity and conductivity).
+  - `density_filter.HelmholtzFilter` on adapted grids: the filter of the physical grid, `(M + r^2 K) rho~ = M rho`,
+    by CG preconditioned with the FFT filter (new arguments `tol`, attribute `iterations`); `apply_transpose` is
+    its transpose `M (M + r^2 K)^-1`. `measure_of_non_discreteness(..., weights=None)`.
+  - `error_bounds.TwoSidedBounds2D` on adapted grids (still guaranteed: the triangles are mapped affinely); the
+    projection by PCG with the Green operator of the regular grid (new argument `projection_tol`).
+  - Fixed `Discretization.get_quad_points_coordinates` under MPI (it built the global grid; now the local pixels).
+  - `visualization_utils.get_grid_coords_two_dim` (new); `get_deformed_grid_coords_two_dim` uses the grid of the
+    discretization by default and now also moves the periodic copy nodes with the grid displacement.
+  - Removed the warning of `apply_N_operator_mugrid` for several nodes per pixel.
+  - Tests in `test/test_grids.py` (Hessian, Laplacian, hourglass control, TO; 2 MPI ranks, GPU),
+    `test_density_filter.py`, `test_error_bounds.py`, `test_sparse_assembly.py`.
+
 * Direct solution of (finite-strain) cell problems, serial:
   - `muFFTTO/direct_solvers.py`: symmetric sparse factorisation with the inertia (number of negative eigenvalues);
     backends SciPy (default, SuperLU without pivoting, pip-installable), MUMPS and cuDSS (optional).

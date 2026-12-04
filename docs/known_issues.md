@@ -30,6 +30,8 @@ to a single example are listed at the end of that example's walkthrough page in
 | `domain.py` `Discretization.__init__` | `mpi_reduction` used `MPI.COMM_WORLD` whatever communicator was passed in. It is now a `GlobalReduction` on the discretization's muGrid communicator (2026-11-18). |
 | `solvers.py` | The residual CG, the multi-criterion experimental CG and their `rtol` inconsistencies are gone (2026-11-18): one `conjugate_gradients` with the energy-error stop. |
 | tests | `test/conftest.py` selects the non-interactive matplotlib backend, so tests that call `plt.show()` no longer block `pytest` or the pre-commit hook. |
+| `visualization_utils.get_deformed_grid_coords_two_dim` | The periodic copy nodes (last row/column) did not get the grid displacement. They now do (2026-12-03, `get_grid_coords_two_dim`; test in `test/test_grids.py`). |
+| `domain.py` `Discretization.get_quad_points_coordinates` | It built the coordinates of the global grid, so the shapes did not match the local field under MPI. It now takes the local pixels of every rank (2026-12-03, test in `test/test_grids.py`). |
 
 ## Open: may affect results
 
@@ -38,8 +40,8 @@ to a single example are listed at the end of that example's walkthrough page in
 | `material_models.get_elastic_material_tensor` vs `get_lame_parameters_from_bulk_and_shear(dim=2)` | In 2D, λ is computed as $K-\tfrac23\mu$ in one and $K-G$ in the other. The first treats $K$ as the 3D bulk modulus (plane strain); the second treats it as a 2D bulk modulus. This is a convention to decide, not a typo, so it has not been changed. |
 | `material_models.get_orthotropic_stiffness_tensor_plane_strain` | The formulas give the reduced plane-*stress* stiffness, despite the function name. |
 | `domain.py` `get_preconditioner_Green_mugrid` | The zero-frequency handling uses real-space `fft.icoords` to decide whether the local Fourier index 0 is $k=0$. This may be wrong on ranks that do not own $k=0$ under a pencil decomposition. It needs an MPI test with more than 2 ranks. |
-| `visualization_utils.get_deformed_grid_coords_two_dim` | The periodic copy nodes (last row/column) do not get the grid displacement. |
-
+| one-point hexahedra (`trilinear_hexahedron_1Q*`) on a curved adapted grid | The centre-point rule integrates the pulled-back problem exactly only on parallelepiped voxels, so the element does not pass the patch test there: a homogeneous material gives a small nonzero right-hand side, and its $\mathbb C^{\rm eff}$ has a relative error that vanishes under refinement (about 8e-7 on 4³ voxels to 5e-9 on 32³ for a smooth map). The uniform gradient of Flanagan & Belytschko would remove it; it is not implemented. `trilinear_hexahedron` passes the patch test (theory §8.6). |
+| `error_bounds.TotalErrorStoppingRule` on adapted grids | The two-sided bounds stay guaranteed, but the rule compares them with the PT estimate of the algebraic error, which is not guaranteed. With the Green preconditioner of the regular grid, PCG has plateaus on which the estimate is much smaller than the true algebraic error, so the rule can stop before the algebraic error is below `theta` times the width of the interval. |
 | `examples/topology_optimization_finite_strain/example_2D_finite_strain_TO.py` | The Newton tangent becomes indefinite in the first design evaluation: CG raises `(p, K p) <= 0` (also before the consolidation, with the experimental CG). See `FINITE_STRAIN_TO_STATUS.md` there. |
 
 ## Open: legacy code that cannot run
@@ -50,10 +52,14 @@ Not removed yet.
 
 ## Open: questionable geometry and semantics
 
-- `grid_adaptation_arbitrary.py`:
+- `v0_grid_adaptation_arbitrary.py`:
   - Node coordinates are laid out `(2, Ny, Nx)`, the transpose of the usual `[xy, nx, ny]`.
   - The nearest-edge projection ignores periodicity.
   - `fix_boundary` is unused.
 - `domain.py`: the default `communicator=` argument is evaluated at import time.
+- The raw stencils `disc.gradient_op`, `disc.laplacian` and `disc.hessian_op` act on the regular grid, also when
+  the grid is adapted; the `apply_*` methods of `Discretization` are grid-aware. The third-medium contact examples
+  (`examples/internal_contact/`) call `discretization.laplacian` directly; on an adapted grid they would need
+  `apply_laplacian_operator_mugrid`.
 - `domain.py`: the 3D node offsets in `__init__` look inconsistent (node 7 gets the z half-pixel twice).
 - `discretization_library.trilinear_hex_1Q`: Q1 elements with one-point integration have hourglass modes. This may be intentional.

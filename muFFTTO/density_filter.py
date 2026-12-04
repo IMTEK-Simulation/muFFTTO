@@ -33,6 +33,17 @@ Properties: the mean is preserved (``lambda(0) = 0``), constants are reproduced,
 and an M-matrix inverse (non-negative entries, rows summing to 1), so ``0 <= rho <= 1`` gives
 ``0 <= rho_tilde <= 1``.
 
+On an adapted grid (:mod:`muFFTTO.grids`) the filter acts in physical space, in its finite-element form
+
+    (M + r^2 K) rho_tilde = M rho,      K = B_x^T W_x B_x,   M = diag(m),
+
+with the Laplacian ``K`` of the element on the physical grid and the lumped physical volumes ``m`` of the nodes
+(:meth:`muFFTTO.grids.AdaptedGrid.nodal_volume_change`). It is solved by conjugate gradients, preconditioned with
+the FFT filter of the regular grid (``(M + r^2 K)^-1`` of the regular grid is that filter divided by the pixel
+volume). Constants and the physical mean ``sum m rho`` are preserved; the filter ``(M + r^2 K)^-1 M`` is no longer
+symmetric, its transpose is ``M (M + r^2 K)^-1``. For linear triangles on the unmoved grid it is the FFT filter
+(their ``K`` is the five-point stencil times the pixel volume); other elements have their own Laplacian.
+
 Heaviside projection
 --------------------
     H_beta(x) = (tanh(beta eta) + tanh(beta (x - eta))) / (tanh(beta eta) + tanh(beta (1 - eta))),
@@ -65,6 +76,8 @@ minimum size of solid and void features of the intermediate (blueprint) design, 
 All functions work on nodal scalar fields of the discretization (one node per pixel, e.g. ``linear_triangles``,
 ``bilinear_rectangle``), are MPI-parallel through the distributed FFT of the discretization, and accept either
 muGrid fields or arrays of the local shape ``[1, 1, *nb_subdomain_grid_pts]`` (flattened arrays of that size too).
+:func:`length_scale_constraints` measures in pixels of the regular grid (on an adapted grid: in reference
+coordinates); :func:`measure_of_non_discreteness` takes the nodal volumes of an adapted grid as ``weights``.
 """
 import numpy as np
 
@@ -99,10 +112,18 @@ def heaviside_projection_derivative(x, beta, threshold=0.5):
     return beta * (1.0 - np.tanh(beta * (x - threshold)) ** 2) / denominator
 
 
-def measure_of_non_discreteness(rho, communicator=None):
-    """Sigmund's grey measure ``M_nd = 4 / N sum rho (1 - rho)``: 0 for a 0/1 design, 1 for rho = 0.5 everywhere."""
+def measure_of_non_discreteness(rho, communicator=None, weights=None):
+    """Sigmund's grey measure ``M_nd = 4 / N sum rho (1 - rho)``: 0 for a 0/1 design, 1 for rho = 0.5 everywhere.
+
+    ``weights`` (broadcastable to ``rho``): the weighted measure ``4 sum w rho (1 - rho) / sum w``, e.g. with the
+    nodal volume changes ``discretization.grid.nodal_volume_change()`` the measure of the physical volume on an
+    adapted grid."""
     rho = np.asarray(rho, dtype=float)
-    local = np.array([np.sum(4.0 * rho * (1.0 - rho)), rho.size], dtype=float)
+    if weights is None:
+        local = np.array([np.sum(4.0 * rho * (1.0 - rho)), rho.size], dtype=float)
+    else:
+        weights = np.broadcast_to(np.asarray(weights, dtype=float), rho.shape)
+        local = np.array([np.sum(4.0 * weights * rho * (1.0 - rho)), np.sum(weights)], dtype=float)
     total = local if communicator is None else np.array([communicator.sum(local[0]), communicator.sum(local[1])])
     return total[0] / total[1]
 
@@ -123,7 +144,8 @@ def length_scale_constraints(rho_tilde, radius_pixels, beta, eroded=0.75, dilate
     default, as proposed by Zhou et al.
 
     ``rho_tilde`` is an array of the nodal shape ``[1, 1, *nb_grid_pts]`` or ``nb_grid_pts``. Serial only: the
-    spatial gradient uses periodic central differences (``np.roll``) on the whole grid.
+    spatial gradient uses periodic central differences (``np.roll``) on the whole grid, in pixels of the regular
+    grid (on an adapted grid the constraints measure in reference coordinates).
 
     Returns ``g_solid, g_void, dg_solid/dx, dg_void/dx`` (gradients w.r.t. ``x`` of the shape of ``rho_tilde``;
     chain to the design with ``F^T``).
@@ -157,7 +179,8 @@ def length_scale_constraints(rho_tilde, radius_pixels, beta, eroded=0.75, dilate
 
 
 class HelmholtzFilter:
-    """Periodic Helmholtz (PDE) density filter ``rho_tilde = (I + r^2 L)^-1 rho``, applied exactly by FFT.
+    """Periodic Helmholtz (PDE) density filter ``rho_tilde = (I + r^2 L)^-1 rho``, applied exactly by FFT; on an
+    adapted grid the filter of the physical grid, ``(M + r^2 K)^-1 M rho``, by CG (see the module docstring).
 
     Parameters
     ----------
@@ -167,13 +190,19 @@ class HelmholtzFilter:
         Filter radius ``R`` (length units of the cell); ``r = R / (2 sqrt 3)``. ``radius = 0`` is the identity.
     name : str, optional
         Prefix of the work fields allocated in the field collections (distinct filters need distinct names).
+    tol : float, optional
+        Adapted grids: relative residual at which CG stops (default 1e-12). ``iterations``: CG iterations of the
+        last application.
     """
 
-    def __init__(self, discretization, radius, name='helmholtz_filter'):
+    def __init__(self, discretization, radius, name='helmholtz_filter', tol=1e-12):
         if discretization.nb_nodes_per_pixel != 1:
             raise ValueError('HelmholtzFilter needs one node per pixel (nodal design field)')
         self.discretization = discretization
         self.radius = float(radius)
+        self.name = name
+        self.tol = float(tol)
+        self.iterations = 0
         r = helmholtz_filter_radius_to_length(self.radius)
         # Fourier multiplier of (I + r^2 L)^-1, including the 1/N of the unnormalised FFT pair
         self.multiplier = discretization.fft.normalisation / (1.0 + r ** 2 * laplacian_eigenvalues(discretization))
@@ -183,10 +212,27 @@ class HelmholtzFilter:
     def apply(self, field):
         """Filtered field; ``field`` is a muGrid field or an array of the local nodal shape (or its flat version).
 
-        Returns an array of the shape of the input (a new array; the input is not modified). The filter is
-        symmetric, so ``apply`` is also its transpose (use it for the chain rule of gradients).
+        Returns an array of the shape of the input (a new array; the input is not modified). On the regular grid
+        the filter is symmetric, so ``apply`` is also its transpose; use :meth:`apply_transpose` for the chain
+        rule of gradients (on an adapted grid it differs).
         """
         values = field.s if hasattr(field, 's') else np.asarray(field, dtype=float)
+        if not self.discretization.grid.is_adapted:
+            return self._apply_fft(values)
+        rho = values.reshape(self._real.s.shape)
+        return self._solve(self._nodal_volumes() * rho).reshape(values.shape)                # (M + r^2 K)^-1 M rho
+
+    def apply_transpose(self, field):
+        """The transpose of :meth:`apply` (the chain rule of gradients): :meth:`apply` on the regular grid,
+        ``M (M + r^2 K)^-1`` on an adapted grid."""
+        values = field.s if hasattr(field, 's') else np.asarray(field, dtype=float)
+        if not self.discretization.grid.is_adapted:
+            return self.apply(values)
+        gradient = values.reshape(self._real.s.shape)
+        return (self._nodal_volumes() * self._solve(gradient)).reshape(values.shape)
+
+    def _apply_fft(self, values):
+        """``(I + r^2 L)^-1 values`` of the regular grid by FFT, in the shape of ``values``"""
         shape = values.shape
         self._real.s[...] = values.reshape(self._real.s.shape)
         self.discretization.fft.fft(self._real, self._fourier)
@@ -195,7 +241,53 @@ class HelmholtzFilter:
         self.discretization.fft.communicate_ghosts(self._real)
         return self._real.s.copy().reshape(shape)
 
-    apply_transpose = apply
+    def _nodal_volumes(self):
+        """the lumped physical volumes of the nodes of an adapted grid, ``[1, 1, x, y(, z)]``"""
+        disc = self.discretization
+        return float(np.prod(disc.pixel_size)) * np.asarray(disc.grid.nodal_volume_change())[np.newaxis]
+
+    def _solve(self, b):
+        """``(M + r^2 K)^-1 b`` on an adapted grid: CG, preconditioned with ``(M + r^2 K)^-1`` of the regular grid
+        (the FFT filter divided by the pixel volume)"""
+        disc = self.discretization
+        m = self._nodal_volumes()
+        r_squared = helmholtz_filter_radius_to_length(self.radius) ** 2
+        pixel_volume = float(np.prod(disc.pixel_size))
+        nodal = disc.get_scalar_field(name=self.name + '_nodal')
+        gradient = disc.get_gradient_of_scalar_field(name=self.name + '_gradient')
+        laplacian = disc.get_scalar_field(name=self.name + '_laplacian')
+
+        def operator(x):                                      # (M + r^2 K) x
+            nodal.s[...] = x
+            disc.apply_gradient_operator_mugrid(nodal, gradient)
+            disc.apply_gradient_transposed_operator_mugrid(gradient, laplacian, apply_weights=True)
+            return m * x + r_squared * laplacian.s
+
+        def preconditioner(residual):
+            return self._apply_fft(residual) / pixel_volume
+
+        def dot(a, b):
+            return float(disc.communicator.sum(np.float64(np.vdot(a, b))))
+
+        x = preconditioner(b)                                 # the solution on the regular grid
+        residual = b - operator(x)
+        z = preconditioner(residual)
+        direction = z.copy()
+        rz = dot(residual, z)
+        target = self.tol * np.sqrt(dot(b, b))
+        self.iterations = 0
+        while np.sqrt(dot(residual, residual)) > target:
+            if self.iterations == 1000:
+                raise RuntimeError(f'HelmholtzFilter: CG did not converge in 1000 iterations (tol {self.tol:g})')
+            image = operator(direction)
+            alpha = rz / dot(direction, image)
+            x += alpha * direction
+            residual -= alpha * image
+            z = preconditioner(residual)
+            rz, rz_old = dot(residual, z), rz
+            direction = z + (rz / rz_old) * direction
+            self.iterations += 1
+        return x
 
 
 class FilterAndProjection:

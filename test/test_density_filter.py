@@ -244,9 +244,20 @@ loc = tuple(slice(o, o + n) for o, n in zip(discretization.fft.subdomain_locatio
 density = density_filter.FilterAndProjection(discretization, radius=0.2, beta=4.0)
 rho_bar = density.forward(rho_global[loc][None, None])
 gradient = density.backward(np.ones_like(rho_bar))
-result = np.zeros((2,) + nb)
+result = np.zeros((4,) + nb)
 result[(0,) + loc] = rho_bar[0, 0]
 result[(1,) + loc] = gradient[0, 0]
+# the filter of an adapted grid (CG with the operators of the physical grid)
+adapted = domain.Discretization(cell=cell, nb_of_pixels_global=nb, discretization_type='finite_element',
+                                element_type='bilinear_rectangle', grid='adapted')
+X = adapted.grid.regular_vertex_coordinates()
+L = np.reshape([1.0, 0.75], (2, 1, 1))
+adapted.grid.set_grid_deformation(X + 0.06 * L * np.sin(2 * np.pi * (X[::-1] / L[::-1] + X / L)))
+density = density_filter.FilterAndProjection(adapted, radius=0.2, beta=4.0, name='adapted_filter')
+rho_bar = density.forward(rho_global[loc][None, None])
+gradient = density.backward(np.ones_like(rho_bar))
+result[(2,) + loc] = rho_bar[0, 0]
+result[(3,) + loc] = gradient[0, 0]
 result = MPI.COMM_WORLD.allreduce(result)
 if MPI.COMM_WORLD.rank == 0:
     np.save(sys.argv[2], result)
@@ -271,7 +282,8 @@ def test_mpi_matches_serial(tmp_path):
         subprocess.run([mpirun, '-n', str(ranks), sys.executable, str(script), parent_dir, str(out)], check=True,
                        timeout=300, capture_output=True, env=environment)
         results.append(np.load(out))
-    np.testing.assert_allclose(results[1], results[0], rtol=0, atol=1e-13)
+    np.testing.assert_allclose(results[1][:2], results[0][:2], rtol=0, atol=1e-13)
+    np.testing.assert_allclose(results[1][2:], results[0][2:], rtol=0, atol=1e-11)   # adapted grid: CG to 1e-12
 
     # and both equal the in-process serial computation
     discretization = make_discretization((16, 12), [1.0, 0.75])
@@ -381,3 +393,95 @@ def test_length_scale_constraints_vanish_for_thick_members():
     g_thin = density_filter.length_scale_constraints(helmholtz.apply(thin), radius_pixels=3.0, beta=1.0)
     assert g_thick[0] < 1e-6 and g_thick[1] < 1e-6
     assert g_thin[0] > 1e-4
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# adapted grids: the filter of the physical grid
+# ----------------------------------------------------------------------------------------------------------------
+def mapped_discretization(nb_pixels, domain_size, element_type, strength=0.08):
+    """A discretization on an adapted grid with the vertices at x = X + d, d a smooth periodic map."""
+    cell = domain.PeriodicUnitCell(domain_size=domain_size, problem_type='elasticity')
+    discretization = domain.Discretization(cell=cell, nb_of_pixels_global=nb_pixels,
+                                           discretization_type='finite_element', element_type=element_type,
+                                           grid='adapted')
+    X = discretization.grid.regular_vertex_coordinates()
+    L = np.reshape(domain_size, (-1,) + (1,) * len(nb_pixels))
+    phase = 2 * np.pi * sum(X[d] / L[d] for d in range(len(nb_pixels)))
+    discretization.grid.set_grid_deformation(X + strength * L * np.sin(phase + np.arange(len(nb_pixels)).reshape(
+        (-1,) + (1,) * len(nb_pixels))))
+    return discretization
+
+
+def test_filter_on_unmoved_adapted_grid_is_the_fft_filter():
+    """Linear triangles, F = I: the finite-element filter (K = pixel volume x five-point Laplacian) is the FFT one."""
+    rho = np.random.default_rng(3).random((1, 1, 12, 10))
+    results = []
+    for grid in ('regular', 'adapted'):
+        cell = domain.PeriodicUnitCell(domain_size=[1.0, 0.8], problem_type='elasticity')
+        discretization = domain.Discretization(cell=cell, nb_of_pixels_global=(12, 10),
+                                               discretization_type='finite_element',
+                                               element_type='linear_triangles', grid=grid)
+        helmholtz = density_filter.HelmholtzFilter(discretization, radius=0.2)
+        results.append((helmholtz.apply(rho), helmholtz.apply_transpose(rho)))
+    for regular, adapted in zip(*results):
+        np.testing.assert_allclose(adapted, regular, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize('nb_pixels, domain_size, element_type',
+                         [((12, 10), [1.0, 0.8], 'linear_triangles'), ((12, 10), [1.0, 0.8], 'bilinear_rectangle'),
+                          ((6, 4, 6), [1.0, 0.8, 1.2], 'trilinear_hexahedron')])
+def test_filter_on_mapped_grid(nb_pixels, domain_size, element_type):
+    """The filter of the physical grid solves (M + r^2 K) rho_tilde = M rho, keeps constants and the physical mean,
+    and apply_transpose is its transpose."""
+    discretization = mapped_discretization(nb_pixels, domain_size, element_type)
+    assert discretization.grid.min_J < 0.8 and discretization.grid.max_J > 1.2
+    helmholtz = density_filter.HelmholtzFilter(discretization, radius=0.2)
+    rng = np.random.default_rng(4)
+    shape = (1, 1) + nb_pixels
+    rho, g = rng.random(shape), rng.random(shape)
+    rho_tilde = helmholtz.apply(rho)
+    assert 0 < helmholtz.iterations < 50
+    m = helmholtz._nodal_volumes()
+    assert np.sum(m) == pytest.approx(np.prod(domain_size), rel=1e-13)
+    # the equation, with the operators of the physical grid
+    nodal = discretization.get_scalar_field(name='nodal')
+    gradient = discretization.get_gradient_of_scalar_field(name='gradient')
+    laplacian = discretization.get_scalar_field(name='laplacian')
+    nodal.s[...] = rho_tilde
+    discretization.apply_gradient_operator_mugrid(nodal, gradient)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient, laplacian)
+    r_squared = density_filter.helmholtz_filter_radius_to_length(0.2) ** 2
+    np.testing.assert_allclose(m * rho_tilde + r_squared * laplacian.s, m * rho, rtol=0, atol=1e-10 * np.max(m))
+    np.testing.assert_allclose(helmholtz.apply(np.full(shape, 0.3)), 0.3, rtol=1e-11)
+    assert np.sum(m * rho_tilde) == pytest.approx(np.sum(m * rho), rel=1e-11)
+    assert np.sum(g * rho_tilde) == pytest.approx(np.sum(helmholtz.apply_transpose(g) * rho), rel=1e-11)
+
+
+def test_chain_rule_on_mapped_grid():
+    """FilterAndProjection on an adapted grid: backward() is the gradient (central differences)."""
+    discretization = mapped_discretization((12, 10), [1.0, 0.8], 'bilinear_rectangle')
+    density = density_filter.FilterAndProjection(discretization, radius=0.15, beta=4.0, threshold=0.45)
+    rng = np.random.default_rng(6)
+    rho = rng.random((1, 1, 12, 10))
+    weights = rng.random((1, 1, 12, 10))
+
+    def f(x):
+        return np.sum(weights * density.forward(x) ** 3)
+
+    gradient = density.backward(3 * weights * density.forward(rho) ** 2)
+    for _ in range(3):
+        direction = rng.standard_normal(rho.shape)
+        h = 1e-5
+        finite_difference = (f(rho + h * direction) - f(rho - h * direction)) / (2 * h)
+        assert abs(finite_difference - np.sum(gradient * direction)) < 1e-7 * (np.linalg.norm(gradient)
+                                                                                 * np.linalg.norm(direction))
+
+
+def test_weighted_measure_of_non_discreteness():
+    rho = np.random.default_rng(2).random((1, 1, 6, 5))
+    assert density_filter.measure_of_non_discreteness(rho, weights=np.ones(rho.shape)) == pytest.approx(
+        density_filter.measure_of_non_discreteness(rho), rel=1e-14)
+    weights = np.zeros(rho.shape)
+    weights[0, 0, 2, 3] = 2.5                                          # all the volume at one node
+    assert density_filter.measure_of_non_discreteness(rho, weights=weights) == pytest.approx(
+        4 * rho[0, 0, 2, 3] * (1 - rho[0, 0, 2, 3]), rel=1e-14)

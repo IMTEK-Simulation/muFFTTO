@@ -1,13 +1,21 @@
-"""muFFTTO.sparse_assembly: the assembled matrix equals the matrix-free operator B^T W tangent B."""
+"""muFFTTO.sparse_assembly: the assembled matrix equals the matrix-free operator B^T W tangent B (also on an
+adapted grid)."""
 import numpy as np
 import pytest
 
 from muFFTTO import domain, sparse_assembly
 
 
-def make_discretization(element_type, nb_pixels=(6, 5)):
+def make_discretization(element_type, nb_pixels=(6, 5), grid='regular'):
     cell = domain.PeriodicUnitCell(domain_size=[1.2, 1.0], problem_type='elasticity')
-    return domain.Discretization(cell=cell, nb_of_pixels_global=nb_pixels, element_type=element_type)
+    discretization = domain.Discretization(cell=cell, nb_of_pixels_global=nb_pixels, element_type=element_type,
+                                           grid=grid)
+    if grid == 'adapted':                    # a smooth periodic map, J from about 0.6 to 1.4
+        X = discretization.grid.regular_vertex_coordinates()
+        L = np.reshape([1.2, 1.0], (2, 1, 1))
+        x = X + 0.06 * L * np.sin(2 * np.pi * (X[::-1] / L[::-1] + X / L))
+        discretization.grid.set_grid_deformation(x)
+    return discretization
 
 
 def heterogeneous_tangent(discretization, pixel_mean):
@@ -20,11 +28,16 @@ def heterogeneous_tangent(discretization, pixel_mean):
     C = np.einsum('mk...,nk...->mn...', A, A).reshape((2, 2, 2, 2, nb_q) + shape)      # C_ijkl, major symmetric
     lam = 1.0 + rng.random(shape)
 
+    # pixel mean with the physical weights w_q J (on an adapted grid; with w_q only K would not be symmetric)
+    w = np.asarray(discretization.quadrature_weights)[:, None, None]
+    if discretization.grid.is_adapted:
+        w = w * discretization.grid.J.s
+    w = w / w.sum(axis=0)
+
     def tangent(dF):
         dP = np.einsum('ijkl...,kl...->ij...', C, dF)
         if pixel_mean:
-            w = np.asarray(discretization.quadrature_weights)
-            dF0 = np.einsum('ijq...,q->ij...', dF, w / w.sum())[:, :, None]   # weighted pixel mean (symmetric)
+            dF0 = np.einsum('ijq...,q...->ij...', dF, w)[:, :, None]             # weighted pixel mean (symmetric)
             dP = dP + lam * np.einsum('ii...->...', dF0) * np.eye(2)[:, :, None, None, None]
         return dP
     return tangent
@@ -42,10 +55,13 @@ def matrix_free(discretization, assembly, tangent, v):
     return out.s.ravel().copy()
 
 
+@pytest.mark.parametrize('grid', ['regular', 'adapted'])
 @pytest.mark.parametrize('element_type', ['bilinear_rectangle', 'biquadratic_rectangle'])
 @pytest.mark.parametrize('pixel_mean', [False, True])
-def test_assembled_equals_matrix_free(element_type, pixel_mean):
-    discretization = make_discretization(element_type)
+def test_assembled_equals_matrix_free(element_type, pixel_mean, grid):
+    discretization = make_discretization(element_type, grid=grid)
+    if grid == 'adapted':
+        assert discretization.grid.min_J < 0.9 and discretization.grid.max_J > 1.1
     assembly = sparse_assembly.SparseAssembly(discretization)
     tangent = heterogeneous_tangent(discretization, pixel_mean)
     K = assembly.assemble(tangent)
