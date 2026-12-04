@@ -3,7 +3,8 @@
 These issues were noticed while documenting the library in October 2026,
 mostly by reading the code. The first section lists what has been fixed since;
 each fix has a test in `test/test_regressions.py`. Line numbers are left out
-because they change; search for the function name instead. Issues that belong
+because they change; search for the function name instead (until December 2026
+the `Discretization` was in `domain.py`; it is in `discretization.py` now). Issues that belong
 to a single example are listed at the end of that example's walkthrough page in
 [`examples/`](examples/).
 
@@ -54,10 +55,10 @@ to a single example are listed at the end of that example's walkthrough page in
 
 ## Open: questionable geometry and semantics
 
-- `domain.py`: the default `communicator=` argument is evaluated at import time.
+- `discretization.py`: the default `communicator=` argument is evaluated at import time.
 - The raw stencils `disc.gradient_op`, `disc.laplacian` and `disc.hessian_op` act on the regular grid, also when
   the grid is adapted; the `apply_*` methods of `Discretization` are grid-aware. The NetCDF variant of the
   third-medium contact example (`Example_2d_third_medium_contact_tr_minimal_net_cdf.py`) calls
   `discretization.laplacian` directly; on an adapted grid it would need `apply_laplacian_operator_mugrid`.
-- `domain.py`: the 3D node offsets in `__init__` look inconsistent (node 7 gets the z half-pixel twice).
+- `discretization.py`: the 3D node offsets in `__init__` look inconsistent (node 7 gets the z half-pixel twice).
 - `elements.Element.trilinear_hex_1Q`: Q1 elements with one-point integration have hourglass modes. This may be intentional.

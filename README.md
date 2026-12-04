@@ -71,15 +71,23 @@ the PyPI Open MPI; `export OMPI_MCA_pml=ob1` silences it.
 
 | Module | Description |
 |--------|-------------|
-| `domain.py` | Core classes `PeriodicUnitCell`, `Domain` (a body with periodic, free, clamped or sliding faces, computed in a void frame) and `Discretization` for setting up the computational domain, fields, and operators |
+| `domain.py` | The physical problem: `PeriodicUnitCell` (a periodic cell) and `Domain` (a body with periodic, free, clamped or sliding faces, computed in a void frame) |
+| `discretization.py` | `Discretization`: the pixel grid of a cell, its fields and operators (interpolation, gradient, Hessian, Laplacian, system matrix), right-hand sides and homogenized quantities |
+| `elements.py` | Reference finite elements: shape functions, quadrature and the stencils of the interpolation, gradient, Hessian and Laplacian operators (P1 triangles, Q1/Q2 quadrilaterals, Q1 hexahedra, 1D elements) |
+| `hourglass_control.py` | Hourglass control for the one-point hexahedron (`'trilinear_hexahedron_1Q_hg'`) |
+| `material_data.py` | `ScaledMaterial`: material data `C(x) = sum_k s_k(x) C_k` (scalar fields times constant tensors) |
 | `constraints.py` | Prescribed dofs (`NodalConstraints`: projection and lifting for CG, MPI, GPU); the clamps and forces on the faces of a `Domain` |
 | `topology_optimization.py` | Objective functions, sensitivity analysis (adjoint method), and phase-field potentials for elasticity |
 | `topology_optimization_conductivity.py` | Topology optimization for thermal conductivity problems |
+| `density_filter.py` | Density filter and Heaviside projection for density-based topology optimization |
+| `phase_field_fracture.py` | Material models of phase-field fracture (AT1, AT2), small strain |
 | `solvers.py` | Preconditioned conjugate gradient (PCG) and Adam optimizer for solving linear systems and optimization problems |
 | `solvers_nonlinear.py` | Nonlinear solver implementations for advanced optimization |
-| `preconditioners.py` | Green, Jacobi, Green-Jacobi and Dual preconditioners for CG (regular and adapted grids); `CorrectedGreen` for clamped faces (the inverse of the clamped reference problem) |
+| `preconditioners.py` | Green, Jacobi, Green-Jacobi and Dual preconditioners for CG (regular and adapted grids); `CorrectedGreen` for clamped faces (the inverse of the clamped reference problem); the building blocks `green_symbol`, `apply_green_symbol` and `jacobi_inverse_sqrt` |
 | `multigrid.py` | Geometric multigrid V-cycle preconditioner for elasticity (MPI, GPU; regular and adapted grids) |
-| `elements.py` | Reference finite elements: shape functions, quadrature and the stencils of the interpolation, gradient, Hessian and Laplacian operators (P1 triangles, Q1/Q2 quadrilaterals, Q1 hexahedra, 1D elements) |
+| `sparse_assembly.py` | Sparse system matrix assembled element by element (for direct solvers); the dense matrix for tiny grids and tests |
+| `direct_solvers.py` | Sparse direct solvers for symmetric (possibly indefinite) matrices, with the inertia (number of negative eigenvalues) |
+| `error_bounds.py` | Error bounds and stopping rules for PCG in FFT-based homogenization |
 | `material_models.py` | Abstract base classes and implementations for material constitutive models |
 | `geometry.py` | Periodic microstructure geometries: composable shapes, phase fields and named geometries (MPI-parallel) |
 | `microstructure_library.py` | Backward-compatible `get_geometry` wrapper used by the examples |

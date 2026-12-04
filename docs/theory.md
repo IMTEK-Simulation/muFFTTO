@@ -6,7 +6,7 @@ optimization. It is written for a new PhD student who knows basic continuum
 mechanics and finite elements but has not met FFT-accelerated homogenization
 before. Each concept is linked to the code that implements it, using function
 and attribute names (e.g. `Discretization.apply_gradient_operator_mugrid`) and
-file paths (e.g. `muFFTTO/domain.py`). Where the code departs from the textbook
+file paths (e.g. `muFFTTO/discretization.py`). Where the code departs from the textbook
 version (sign conventions, which norm CG uses, index order), the text says so.
 
 The per-example walkthroughs in [`docs/examples/`](examples/) link back to the
@@ -1048,7 +1048,7 @@ C.s[..., disc.grid.phase == 0] = C_inclusion                            # one ma
 disc.apply_system_matrix_mugrid(C, u, Ku, formulation='small_strain')   # the physical K
 ```
 
-The three changes of §8.2 live in `muFFTTO/domain.py` and nowhere else:
+The three changes of §8.2 live in `muFFTTO/discretization.py` and nowhere else:
 
 | method | on an adapted grid |
 |---|---|

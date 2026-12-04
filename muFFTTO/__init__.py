@@ -38,18 +38,36 @@ phase-field topology optimization. Parallel execution uses MPI (mpi4py, NuMPI).
 Submodules
 ----------
 domain
-    ``PeriodicUnitCell`` and ``Discretization``: grids, fields, gradient /
-    interpolation operators, right-hand sides, homogenized quantities and
-    preconditioners.
+    The physical problem: ``PeriodicUnitCell`` and ``Domain`` (a body with
+    periodic, free, clamped or sliding faces).
+discretization
+    ``Discretization``: the pixel grid of a cell, its fields and operators
+    (interpolation, gradient, Hessian, Laplacian, system matrix), right-hand
+    sides and homogenized quantities.
 elements
     Reference finite elements: shape functions, quadrature and the operator
     stencils (interpolation, gradient, Hessian, Laplacian) of the supported
     element types.
+hourglass_control
+    Hourglass control for the one-point hexahedron.
+constraints
+    Prescribed dofs, and the clamps and forces on the faces of a ``Domain``.
 solvers, solvers_nonlinear
     Matrix-free (preconditioned) conjugate-gradient solvers and a Newton-CG
     solver for finite-strain hyperelasticity.
-material_models
-    Constitutive models (stress and algorithmic tangent) for elasticity.
+preconditioners, multigrid
+    Preconditioners for CG: Green, Jacobi, Green-Jacobi, Dual, CorrectedGreen,
+    and a geometric multigrid V-cycle.
+sparse_assembly, direct_solvers
+    The sparse system matrix, assembled element by element, and sparse direct
+    solvers that also return the inertia.
+error_bounds
+    Error bounds and stopping rules for PCG in homogenization.
+material_data
+    ``ScaledMaterial``: scalar fields times constant tensors.
+material_models, phase_field_fracture
+    Constitutive models (stress and algorithmic tangent) for elasticity, and
+    the AT1/AT2 phase-field fracture models.
 tensor_operations
     Pointwise tensor algebra (contractions, inverse, determinant, trace) on
     muGrid fields with layout ``[i, j, q, x, y, z]``.
@@ -65,6 +83,9 @@ topology_optimization
 topology_optimization_conductivity
     Flux-matching objective and adjoint sensitivities for conductivity
     topology optimization.
+density_filter
+    Density filter and Heaviside projection (density-based topology
+    optimization).
 grids
     Regular and adapted grids: ``Discretization(..., grid='adapted')``,
     ``grid.set_grid_deformation(x)`` moves the vertices.
