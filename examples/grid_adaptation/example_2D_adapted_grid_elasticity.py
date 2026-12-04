@@ -16,7 +16,7 @@ On every grid the unknowns, the FFT and the preconditioner live on the regular g
 matrix ``K`` pulls the operators of the physical grid back to it (``grad_x = grad_X . F^-1``, ``dx = J dX``, see
 :mod:`muFFTTO.grids`); the script calls the same functions on every grid. A fine regular grid is the reference.
 
-Run:  python example_2D_adapted_grid_elasticity.py      (figure in figures/<script name>/)
+Run:  python example_2D_adapted_grid_elasticity.py      (also with mpirun; figure in figures/<script name>/)
 """
 import os
 import sys
@@ -118,7 +118,9 @@ for method in (grid_adaptation.zecevic, grid_adaptation.snap):
     if rank == 0:
         print(f'{name}: J = det F between {adapted.grid.min_J:.3f} and {adapted.grid.max_J:.3f}')
     results[name] = report(name, adapted, phase_adapted)
-    plotted_grids[name] = (x_adapted - adapted.grid.regular_vertex_coordinates(), phase)
+    plotted_grids[name] = (grid_adaptation.gather(adapted, x_adapted - adapted.grid.regular_vertex_coordinates()),
+                           grid_adaptation.gather(adapted, phase))                # the whole grid on rank 0
+phase_regular = grid_adaptation.gather(regular, phase_regular)
 
 # 3. reference: a fine regular grid
 fine = domain.Discretization(cell, nb_of_pixels_global=(256, 256), element_type='bilinear_rectangle')
@@ -130,8 +132,8 @@ if rank == 0:
         error = np.max(np.abs(results[name] - reference)) / np.max(np.abs(reference))
         print(f'{name}: relative difference to the 256^2 reference {error:.2e}')
 
-# figure: the grids, coloured by phase (serial only: the plot needs the whole grid)
-if regular.communicator.size == 1:
+# figure: the grids, coloured by phase
+if rank == 0:
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 3, figsize=(13, 4.5))

@@ -10,7 +10,7 @@ Unreleased
     `J > 0` and leaves the grid unchanged otherwise; `regular_vertex_coordinates()`; `F_inv`, `J`, `min_J`,
     `max_J`; `phase` of the local pixels).
   - `grid_adaptation.zecevic(disc, geometry, ...)` and `grid_adaptation.snap(...)` return the vertex coordinates and
-    the pixel phase of an interface-fitted grid for a discretization (computed on rank 0 and broadcast).
+    the pixel phase of an interface-fitted grid for a discretization (distributed over the MPI ranks in step A4).
   - The gradient operator, its transpose, the interpolation transpose and the quadrature weights include the grid
     map (`grad_x = grad_X . F^-1`, `W_x = W J`), so the system matrix, right-hand side, stresses, energies and the
     explicit-stress operators act on the physical grid, for small and finite strain (Newton-CG converges
@@ -77,6 +77,43 @@ Unreleased
   - Removed the warning of `apply_N_operator_mugrid` for several nodes per pixel.
   - Tests in `test/test_grids.py` (Hessian, Laplacian, hourglass control, TO; 2 MPI ranks, GPU),
     `test_density_filter.py`, `test_error_bounds.py`, `test_sparse_assembly.py`.
+
+* Adapted grids, step A4: more adaptation methods in `muFFTTO/grid_adaptation.py` (`docs/theory.md` section 8.4).
+  - `graded(disc, focus, strength)`: a grid graded towards a point, a line or a plane (2D and 3D; a separable map,
+    spacing `(1 - strength) h` at the focus, faces and void frame of a body kept), the axis map `graded_axis`.
+  - `zecevic(..., grading={'focus': ..., 'strength': ...})` and `snap(...)`: graded and fitted (the fit in the
+    graded coordinates, then graded; the nodes stay on the interface).
+  - `image_geometry(image, threshold=None)` and `otsu_threshold(image)`: a geometry from a gray image (Otsu's
+    threshold, numpy only), for `zecevic`, `snap` and `pixel_phase`.
+  - `pixel_phase(disc, geometry, x=None)`: the phase at the pixel centres of any grid (graded, regular; default the
+    grid of the discretization).
+  - Distributed adaptation: every MPI rank computes the vertices of its own pixels. `zecevic`, `snap`, `graded` and
+    `pixel_phase` return the local part (`[2, nx, ny]`); `set_grid_deformation`, `regular_vertex_coordinates()` and
+    `regular_node_coordinates()` work on the local pixels (`set_grid_deformation` still accepts the whole grid). A
+    rank holds its vertices, one layer of ghost vertices (exchanged by muGrid after every step) and an image of the
+    interface around its part; which vertex takes a corner, which snapped vertex is released and when the iterations
+    stop are decided by all ranks together, so the grid is the same, bit for bit, on any number of ranks. Corners are
+    detected at the vertices of the contour line (they no longer depend on where a contour line starts). The cache is
+    NetCDF (every rank writes its part, any number of ranks reads it). New `gather(disc, array)`: the whole array on
+    rank 0, for plots. Removed `project_nodes_to_interface` (unused).
+  - `zecevic(..., cache=folder)`, `snap(...)`: the grid is stored and read again by a call with the same parameters
+    (keyed by a hash of the parameters and of the sampled geometry).
+  - `plot_grid(..., periodic_copies=True)`: the periodic images too, for grids whose vertices left the cell.
+  - Fixed `zecevic`: the interior springs acted on the node positions with varying stiffness, which pulled the whole
+    grid towards the interface (the regular grid was not their equilibrium); most interface nodes then could not
+    reach the interface without an invalid element (on a circle 20 of 104 at 64 x 64, min J = 0.01 h^2). They act on
+    the displacement now: every interface node on the interface, no cut element on a circle from 64 x 64, min J about
+    0.15 h^2, the misassigned area 10 to 100 times smaller. Grids of `zecevic` differ from before; `snap` is
+    unchanged (uniform springs).
+  - The notched-plate fracture example uses `grid_adaptation.graded` (the same grid).
+  - Removed the earlier adaptation modules, which `grid_adaptation.py` replaces: `grid_adaptation_methods_Zecevic`
+    (circle; `zecevic` with `'circle_inclusion'` fits better: misassigned area 2e-6 instead of 3e-5 and min J
+    0.16 h^2 instead of 0.02 h^2 on 64 x 64), `grid_adaptation_methods_Zecevic_arbitrary` and `otsu` (images:
+    `image_geometry`, `otsu_threshold`, without OpenCV), `analytical_grid_adaptation` (non-periodic reference:
+    `zecevic(..., boundary='fixed')` on a body with faces) and its test.
+  - Examples `examples/grid_adaptation/example_2D_adaptation_methods.py` (all methods on a microstructure from an
+    image) and `example_2D_adapted_grid_hashin.py` (Hashin's coated cylinder: the effective bulk modulus converges
+    as O(h^2) on the fitted grid, O(h) on the regular grid); tests `test/test_grid_adaptation.py`.
 
 * Non-periodic boundary conditions, steps B1-B3 of the restructuring (`docs/theory.md` section 9).
   - New `domain.Domain(domain_size, problem_type, boundaries={face: kind}, void_thickness=t)`: a body whose faces

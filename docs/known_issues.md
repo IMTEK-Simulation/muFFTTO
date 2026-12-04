@@ -11,6 +11,7 @@ to a single example are listed at the end of that example's walkthrough page in
 
 | Where | What was wrong |
 |-------|----------------|
+| `grid_adaptation.py` `zecevic` (`_relax_interior`) | The springs of the interior nodes acted on the node positions, $\sum_k k_k (x_k - x) = 0$, with a stiffness that decays away from the interface: the regular grid was not their equilibrium, and the whole grid was pulled towards the interface (nodes far from it moved up to 9 h on 128 x 128). The compressed elements at the interface then blocked the final projection by the $J$ safeguard: on a circle only 20 of 104 boundary nodes (64 x 64) ended on the interface, min $J$ = 0.01 $h^2$, and the misassigned area hardly fell with $h$. The springs act on the displacement now, $\sum_k k_k (d_k - d) = 0$ (2026-12-04). |
 | `examples/internal_contact/Example_2d_third_medium_contact_tr_minimal.py` | From the shear $H_{10} = -0.44$ on (32 x 32 pixels) the start of an increment inverted an element of the squeezed third medium; the energy returned $10^{30}$ with a zero gradient, so the trust region reported convergence at once, and all later increments printed `nan` stresses. Replaced by `example_2D_third_medium_contact_mean_strain.py` (and its Dirichlet companion): an increment whose start inverts an element, or that does not converge, is halved, and the loading ends at $H_{10} = -0.4$, where every increment converges (2026-12-04). |
 | `examples/homogenization/constrained_nodes/example_2D_elasticity_internal_pressure.py` | The constrained block was `ix >= v & ix < v`, always empty: no node was constrained, although the comments said so. The example is now a free body with faces (`Domain`, all faces free) and checks the average-stress theorem. |
 | `domain.py` `Discretization.get_flux_field_mugrid` | The einsum `'ij...,uj...->uj...'` computed $(\sum_i A_{ij})\,g_j$ instead of $A_{ij} g_j$, which is wrong for non-diagonal conductivity. It now uses `->ui...`, matching `apply_material_data_conductivity_mugrid`. |
@@ -50,12 +51,6 @@ to a single example are listed at the end of that example's walkthrough page in
 |-------|-------|
 | one-point hexahedra (`trilinear_hexahedron_1Q*`) on a curved adapted grid | The centre-point rule integrates the pulled-back problem exactly only on parallelepiped voxels, so the element does not pass the patch test there: a homogeneous material gives a small nonzero right-hand side, and its $\mathbb C^{\rm eff}$ has a relative error that vanishes under refinement (about 8e-7 on 4³ voxels to 5e-9 on 32³ for a smooth map). The uniform gradient of Flanagan & Belytschko would remove it; it is not implemented. `trilinear_hexahedron` passes the patch test (theory §8.6). |
 | `error_bounds.TotalErrorStoppingRule` on adapted grids | The two-sided bounds stay guaranteed, but the rule compares them with the PT estimate of the algebraic error, which is not guaranteed. With the Green preconditioner of the regular grid, PCG has plateaus on which the estimate is much smaller than the true algebraic error, so the rule can stop before the algebraic error is below `theta` times the width of the interval. |
-
-## Open: legacy code that cannot run
-
-Not removed yet.
-
-- `grid_adaptation_methods_Zecevic.py`: the default `ref_grid_coords_ixyz=None` is not handled. Several helpers assume square grids (`N = shape[0]`).
 
 ## Open: questionable geometry and semantics
 

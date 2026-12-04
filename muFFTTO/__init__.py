@@ -64,13 +64,14 @@ topology_optimization
 topology_optimization_conductivity
     Flux-matching objective and adjoint sensitivities for conductivity
     topology optimization.
-analytical_grid_adaptation, grid_adaptation_methods_Zecevic,
-grid_adaptation_arbitrary
-    Grid adaptation (conformal-grid / spring-relaxation, after Zecevic et al.)
-    that moves grid nodes onto material interfaces.
-otsu
-    Otsu-threshold image segmentation and edge/region detection used to
-    obtain phase indicators for grid adaptation.
+grids
+    Regular and adapted grids: ``Discretization(..., grid='adapted')``,
+    ``grid.set_grid_deformation(x)`` moves the vertices.
+grid_adaptation
+    Adaptation methods that return the vertex coordinates of the local pixels
+    (every MPI rank computes its part): interface-fitted (``zecevic``,
+    ``snap``), ``graded``, graded + fitted, geometries from images (Otsu's
+    threshold).
 visualization_utils
     Matplotlib helpers for plotting fields on (deformed) 2D grids.
 io_utils
