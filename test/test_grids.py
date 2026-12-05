@@ -27,7 +27,8 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
-from muFFTTO import domain, grid_adaptation, grids, material_models, preconditioners, solvers, solvers_nonlinear
+from muFFTTO import domain, grid_adaptation, grids, material_models, preconditioners, solvers
+from muFFTTO import solvers_nonlinear, sparse_assembly
 from muFFTTO.material_data import ScaledMaterial
 from muFFTTO.tensor_operations import to_host
 
@@ -203,11 +204,11 @@ def test_patch_test_on_smooth_grid(problem, element, nb_pixels):
 def test_physical_weights_integrate_the_cell(element, nb_pixels):
     dim = len(nb_pixels)
     disc = make_mapped('conductivity', element, nb_pixels, smooth_map(SIZES[:dim], seed=3))
-    ones = disc.get_temperature_gradient_size_field(name='ones')
+    ones = disc.get_gradient_size_field(name='ones')
     ones.s[...] = 1.0
-    volume = disc.integrate_over_cell_mugrid(ones)
+    volume = disc.integrate_over_cell(ones)
     assert volume[0, 0] == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
-    # the numpy variant and the N^T W route (sum of the nodal values of N^T W 1) agree
+    # an array instead of the field, and the N^T W route (sum of the nodal values of N^T W 1) agree
     assert disc.integrate_over_cell(np.ones(ones.s.shape))[0, 0] == pytest.approx(np.prod(SIZES[:dim]), rel=1e-14)
     f = disc.get_quad_field_scalar(name='f')
     f.s[...] = 1.0
@@ -300,7 +301,7 @@ def test_explicit_stress_operators_and_stress_field(element, nb_pixels):
     np.testing.assert_allclose(stress_explicit, stress, rtol=1e-13, atol=1e-13 * np.max(np.abs(stress)))
     stress_field = disc.get_gradient_size_field(name='stress_field')
     disc.get_stress_field_mugrid(C, u, E, stress_field, formulation='small_strain')
-    integral = disc.integrate_over_cell_mugrid(stress_field) / np.prod(SIZES[:dim])
+    integral = disc.integrate_over_cell(stress_field) / np.prod(SIZES[:dim])
     np.testing.assert_allclose(integral, stress, rtol=1e-13, atol=1e-13 * np.max(np.abs(stress)))
 
 
@@ -312,7 +313,7 @@ def test_system_matrix_is_symmetric_with_constant_null_space(problem, element, n
     disc = make_mapped(problem, element, nb_pixels, smooth_map(SIZES[:len(nb_pixels)], strength=0.6, seed=7))
     C = random_material(disc)
     formulation = 'small_strain' if problem == 'elasticity' else None
-    K = disc.get_system_matrix_mugrid(C, formulation=formulation)
+    K = sparse_assembly.dense_system_matrix(disc, C, formulation=formulation)
     scale = np.max(np.abs(K))
     np.testing.assert_allclose(K, K.T, rtol=0, atol=1e-13 * scale)
     nb_components = disc.cell.unknown_shape[0]
@@ -321,7 +322,7 @@ def test_system_matrix_is_symmetric_with_constant_null_space(problem, element, n
     assert np.linalg.eigvalsh(K)[nb_components] > 1e-8 * scale     # only the translations are in the null space
 
     # the Jacobi preconditioner holds 1 / sqrt(diag K) of the physical K
-    jacobi = disc.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=C, formulation=formulation)
+    jacobi = preconditioners.jacobi_inverse_sqrt(disc, material=C, formulation=formulation)
     np.testing.assert_allclose(jacobi.s.ravel(), 1 / np.sqrt(np.diag(K)), rtol=1e-12)
 
 
@@ -431,7 +432,7 @@ def test_interface_fitted_grid_end_to_end(method):
     C.s[...] = np.eye(2)[:, :, None, None, None] * a[None, None, None]
     area = disc.get_quad_field_scalar(name='area')                         # physical area of the phase-1 pixels
     area.s[...] = (phase == 1)[None, None, None]
-    fraction = disc.integrate_over_cell_mugrid(area)[0, 0] / np.prod(SIZES[:2])
+    fraction = disc.integrate_over_cell(area)[0, 0] / np.prod(SIZES[:2])
     assert 0.0 < fraction < 1.0
     A_eff = effective_tangent(disc, C, np.eye(2), None)[0, :, 0, :]
     np.testing.assert_allclose(A_eff, A_eff.T, atol=1e-8)
@@ -474,7 +475,7 @@ def test_finite_strain_patch_test(element):
     F = np.eye(2) + H_FINITE
     F_field = results['total_strain_field'].s
     np.testing.assert_allclose(F_field, np.broadcast_to(F[:, :, None, None, None], F_field.shape), rtol=0, atol=1e-14)
-    P_mean = disc.integrate_over_cell_mugrid(results['stress_field']) / np.prod(SIZES[:2])
+    P_mean = disc.integrate_over_cell(results['stress_field']) / np.prod(SIZES[:2])
     np.testing.assert_allclose(P_mean, neo_hookean_stress(F, 2.0, 1.0), rtol=0, atol=1e-14)
 
 
@@ -586,17 +587,6 @@ def test_quadrature_points_lie_on_the_map(element, nb_pixels):
         np.testing.assert_allclose(xq[:, q], expected, rtol=0, atol=1e-14)
 
 
-def test_conductivity_quadrature_weights_are_physical():
-    """apply_quadrature_weights of conductivity (an array with the ghost layers): the weights w_q J."""
-    disc = make_mapped('conductivity', 'bilinear_rectangle', (8, 6), smooth_map(SIZES[:2]))
-    A = disc.get_material_data_size_field_mugrid(name='A')
-    A.sg[...] = 0.0                                  # zero ghost layers: the sum of the result is the integral
-    A.s[...] = np.eye(2)[:, :, None, None, None]
-    weighted = disc.apply_quadrature_weights(A)
-    np.testing.assert_allclose(weighted[0, 0].sum(), np.prod(SIZES[:2]), rtol=1e-13)    # sum w_q J = |Y|
-    np.testing.assert_array_equal(weighted[0, 1], 0.0)
-
-
 def test_plot_coordinates_are_the_moved_nodes():
     """The plot helpers draw the nodes of the adapted grid (also the periodic copies), deformed by E . x + u."""
     from muFFTTO import visualization_utils
@@ -672,11 +662,8 @@ HESSIAN_ELEMENTS = [('bilinear_rectangle', (8, 6)), ('biquadratic_rectangle', (6
 
 
 def hessian_operators(disc):
-    if disc.cell.problem_type == 'conductivity':
-        return (disc.get_temperature_hessian_size_field, disc.apply_hessian_operator_to_scalar_field_mugrid,
-                disc.apply_hessian_operator_transposed_to_scalar_field_mugrid)
-    return (disc.get_displacement_hessian_size_field, disc.apply_hessian_operator_to_vector_field_mugrid,
-            disc.apply_hessian_operator_transposed_to_vector_field_mugrid)
+    return (disc.get_hessian_size_field, disc.apply_hessian_operator_mugrid,
+            disc.apply_hessian_operator_transposed_mugrid)
 
 
 @pytest.mark.parametrize('element, nb_pixels', HESSIAN_ELEMENTS)
@@ -709,12 +696,12 @@ def test_hessian_of_an_affine_field_vanishes_on_mapped_grid(element, nb_pixels):
     A = np.random.default_rng(3).normal(size=(dim, dim))
     u = disc.get_unknown_size_field(name='u')
     u.s[...] = np.einsum('ij,jn...->in...', A, x) + 0.3
-    H = disc.get_displacement_hessian_size_field(name='H')
-    disc.apply_hessian_operator_to_vector_field_mugrid(u, H)
+    H = disc.get_hessian_size_field(name='H')
+    disc.apply_hessian_operator_mugrid(u, H)
     interior = (Ellipsis,) + (slice(0, -1),) * dim
-    reference = disc.get_displacement_hessian_size_field(name='H_reference')     # H_X u, for the scale
+    reference = disc.get_hessian_size_field(name='H_reference')     # H_X u, for the scale
     with disc.regular_grid():
-        disc.apply_hessian_operator_to_vector_field_mugrid(u, reference)
+        disc.apply_hessian_operator_mugrid(u, reference)
     assert np.abs(reference.s[interior]).max() > 1e-2                  # the map is curved
     np.testing.assert_allclose(H.s[interior], 0.0, atol=1e-11 * np.abs(reference.s).max())
 
@@ -728,8 +715,8 @@ def test_hessian_on_mapped_grid_equals_finite_differences_of_the_gradient():
     u = disc.get_unknown_size_field(name='u')
     u_nodes = np.random.default_rng(4).normal(size=nb_pixels)
     u.s[0, 0] = u_nodes
-    H = disc.get_temperature_hessian_size_field(name='H')
-    disc.apply_hessian_operator_to_scalar_field_mugrid(u, H)
+    H = disc.get_hessian_size_field(name='H')
+    disc.apply_hessian_operator_mugrid(u, H)
 
     L, h = np.asarray(SIZES[:2]), np.asarray(SIZES[:2]) / nb_pixels
     x_vertices = phi(disc.grid.regular_vertex_coordinates())
@@ -1067,8 +1054,8 @@ def test_flux_and_adjoint_sensitivities_on_mapped_grid(element, nb_pixels):
         return A
 
     def flux(values):
-        return disc.get_homogenized_stress(material_data_field_ijklqxyz=material(values), displacement_field_inxyz=u,
-                                           macro_gradient_field_ijqxyz=E)
+        return disc.get_homogenized_stress_mugrid(material_data_field_ijklqxyz=material(values),
+                                                  displacement_field_inxyz=u, macro_gradient_field_ijqxyz=E)
 
     def flux_mismatch(values):
         return to_conductivity.compute_flux_equivalence_potential(actual_flux_ij=flux(values), target_flux_ij=target)
@@ -1370,11 +1357,11 @@ def test_hessian_laplacian_and_nodal_volume_cpu_and_gpu_agree(element, nb_pixels
         rng = np.random.default_rng(12)
         u, out = disc.get_unknown_size_field(name='u'), disc.get_unknown_size_field(name='out')
         u.s[...] = xp.asarray(rng.normal(size=u.s.shape))
-        H = disc.get_displacement_hessian_size_field(name='H')
-        disc.apply_hessian_operator_to_vector_field_mugrid(u, H)
+        H = disc.get_hessian_size_field(name='H')
+        disc.apply_hessian_operator_mugrid(u, H)
         H_u = to_host(H.s).copy()
         H.s[...] = xp.asarray(rng.normal(size=H.s.shape))
-        disc.apply_hessian_operator_transposed_to_vector_field_mugrid(H, out)
+        disc.apply_hessian_operator_transposed_mugrid(H, out)
         H_T = to_host(out.s).copy()
         L = laplacian_field(disc, 'L')
         disc.apply_laplacian_operator_mugrid(u, L)
@@ -1427,7 +1414,7 @@ def compute_reference_values():
     # the first moment of the cell, int x dx = sum w_q J x_q, from the quadrature points of every rank
     moment = disc.get_custom_size_quad_field('moment', (2, 1))
     moment.s[:, 0] = disc.get_quad_points_coordinates().s
-    first_moment = disc.integrate_over_cell_mugrid(moment)
+    first_moment = disc.integrate_over_cell(moment)
 
     from muFFTTO import multigrid
     disc, material = fitted_grid('elasticity')
@@ -1479,7 +1466,7 @@ def compute_reference_values():
     laplacian_adjoint = disc.communicator.sum(np.float64(np.sum(u.s * L_tau.s)))      # u . L^T W tau
     disc.apply_laplacian_operator_mugrid(u, L)
     L.s[...] = L.s ** 2
-    laplacian_energy = disc.integrate_over_cell_mugrid(L)                             # int |Delta u|^2 dx
+    laplacian_energy = disc.integrate_over_cell(L)                             # int |Delta u|^2 dx
 
     # two-sided bounds on a curved grid (their projection is a CG with global dot products)
     from muFFTTO.error_bounds import TwoSidedBounds2D

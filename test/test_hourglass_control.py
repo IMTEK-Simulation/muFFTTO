@@ -5,7 +5,7 @@ muFFTTO.hourglass_control).
 import numpy as np
 import pytest
 
-from muFFTTO import domain, material_models
+from muFFTTO import domain, material_data, material_models
 from muFFTTO.hourglass_control import HourglassControl, hourglass_base_vectors
 
 C_0 = material_models.get_elastic_material_tensor(dim=3, K=1.0, mu=0.5, kind='linear')
@@ -65,7 +65,7 @@ def test_zero_on_constant_strain_and_symmetric_psd():
     s = 10.0 ** rng.uniform(-3, 0, size=(1, N, N, N))
     scale = disc.get_quad_field_scalar(name='scale')
     scale.s[0, 0] = s
-    material = domain.ScaledMaterial([(scale, C_0)])
+    material = material_data.ScaledMaterial([(scale, C_0)])
     control = disc.hourglass_control
     q = control.strain
     # hourglass strain of a linear displacement vanishes on the voxels away from the periodic wrap
@@ -82,7 +82,7 @@ def test_zero_on_constant_strain_and_symmetric_psd():
     one = make('trilinear_hexahedron_1Q', N)
     scale_one = one.get_quad_field_scalar(name='scale')
     scale_one.s[0, 0] = s
-    material_one = domain.ScaledMaterial([(scale_one, C_0)])
+    material_one = material_data.ScaledMaterial([(scale_one, C_0)])
     a, b = rng.standard_normal((3, 1, N, N, N)), rng.standard_normal((3, 1, N, N, N))
     K_hg = lambda v: K_apply(disc, material, v) - K_apply(one, material_one, v)
     assert np.sum(b * K_hg(a)) == pytest.approx(np.sum(a * K_hg(b)), rel=1e-12)
@@ -97,7 +97,7 @@ def test_material_representations_agree():
     s = 10.0 ** rng.uniform(-3, 0, size=(1, N, N, N))
     scale = disc.get_quad_field_scalar(name='scale')
     scale.s[0, 0] = s
-    scaled = domain.ScaledMaterial([(scale, C_0 - 0.01 * C_0), (1.0, 0.01 * C_0)])
+    scaled = material_data.ScaledMaterial([(scale, C_0 - 0.01 * C_0), (1.0, 0.01 * C_0)])
     full = disc.get_material_data_size_field_mugrid(name='full')
     full.s[...] = np.einsum('ijkl,q...->ijklq...', C_0, 0.99 * s + 0.01)
     u = rng.standard_normal((3, 1, N, N, N))
@@ -129,10 +129,10 @@ def test_design_derivative_matches_finite_differences():
     def energy(s_array):
         scale.s[0, 0] = s_array
         out.s[...] = 0.0
-        control.add_stiffness(domain.ScaledMaterial([(scale, C_0)]), u, out)
+        control.add_stiffness(material_data.ScaledMaterial([(scale, C_0)]), u, out)
         return float(np.sum(np.array(lam.s) * np.array(out.s)))
 
-    derivative = np.array(control.design_derivative(domain.ScaledMaterial([(1.0, C_0)]), u, lam))   # [1, x, y, z]
+    derivative = np.array(control.design_derivative(material_data.ScaledMaterial([(1.0, C_0)]), u, lam))   # [1, x, y, z]
     for voxel in [(0, 0, 0, 0), (0, 1, 2, 3), (0, 3, 3, 1)]:
         delta = np.zeros_like(s)
         delta[voxel] = 1e-6

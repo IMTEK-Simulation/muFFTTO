@@ -71,8 +71,8 @@ body = np.broadcast_to(disc.body_pixel_mask(), (len(w_q),) + disc.body_pixel_mas
 mu_q, lam_q = np.where(body, mu, 0.0), np.where(body, lam, 0.0)
 identity = np.eye(2)[:, :, None, None, None]
 u_f = disc.get_unknown_size_field(name='u')
-g_f = disc.get_displacement_gradient_sized_field(name='grad_u')
-p_f = disc.get_displacement_gradient_sized_field(name='stress')
+g_f = disc.get_gradient_size_field(name='grad_u')
+p_f = disc.get_gradient_size_field(name='stress')
 r_f = disc.get_unknown_size_field(name='forces')
 state = {}
 

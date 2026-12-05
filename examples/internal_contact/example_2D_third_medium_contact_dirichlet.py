@@ -70,14 +70,14 @@ grip = np.zeros(disc.unknown_size)
 grip[1][right] = shear * L                                          # u_y of the right grip at the end of the loading
 
 # ---- fields ----------------------------------------------------------------------------------------------------------
-F = disc.get_displacement_gradient_sized_field(name='F')
-P = disc.get_displacement_gradient_sized_field(name='P')
+F = disc.get_gradient_size_field(name='F')
+P = disc.get_gradient_size_field(name='P')
 C = disc.get_material_data_size_field_mugrid(name='C')
 W = disc.get_quad_field_scalar(name='W')
 J = disc.get_quad_field_scalar(name='J')
 x_f, v_f, out_f, r_f, z_f = (disc.get_unknown_size_field(name=n) for n in ('x', 'v', 'out', 'r', 'z'))
-hessian_q = disc.get_displacement_hessian_size_field(name='hessian_q')
-laplacian_q = disc.get_displacement_laplacian_at_quad_field(name='laplacian_q')
+hessian_q = disc.get_hessian_size_field(name='hessian_q')
+laplacian_q = disc.get_laplacian_size_field(name='laplacian_q')
 work_1, work_2 = disc.get_unknown_size_field(name='work_1'), disc.get_unknown_size_field(name='work_2')
 shape = x_f.s.shape
 w_q = np.asarray(disc.quadrature_weights)[:, None, None]
@@ -86,8 +86,8 @@ sum_all, min_all = disc.mpi_reduction.sum, disc.mpi_reduction.min
 
 def regularization(x, out):
     """out = R x = k_r (H^T W H - 1/d L^T W L) x (fields)"""
-    disc.apply_hessian_operator_to_vector_field_mugrid(u_inxyz=x, hess_u_ijkqxyz=hessian_q)
-    disc.apply_hessian_operator_transposed_to_vector_field_mugrid(hess_u_ijkqxyz=hessian_q,
+    disc.apply_hessian_operator_mugrid(u_inxyz=x, hess_u_ijkqxyz=hessian_q)
+    disc.apply_hessian_operator_transposed_mugrid(hess_u_ijkqxyz=hessian_q,
                                                                   nodal_field_inxyz=work_1, apply_weights=True)
     disc.apply_laplacian_operator_mugrid(x, laplacian_q)
     disc.apply_laplacian_operator_transposed_mugrid(laplacian_q, work_2, apply_weights=True)

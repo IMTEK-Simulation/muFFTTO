@@ -9,6 +9,8 @@ import pytest
 from muFFTTO import domain
 from muFFTTO import solvers
 from muFFTTO import material_models
+from muFFTTO import preconditioners
+from muFFTTO import sparse_assembly
 
 
 def test_discretization_initialization():
@@ -61,9 +63,9 @@ def test_2D_gradients_linear_conductivity():
         du_fun_4 = lambda x: 4 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 3 + 0 * y
 
-        temperature = discretization.get_temperature_sized_field(name='temperature')
-        temperature_gradient = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(name='anal_gradient_of_temp')
+        temperature = discretization.get_unknown_size_field(name='temperature')
+        temperature_gradient = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(name='anal_gradient_of_temp')
 
         temperature.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
                                                nodal_coordinates.s[1, 0, :, :])
@@ -114,12 +116,12 @@ def test_2D_mugrid_gradients_linear_conductivity():
         du_fun_4 = lambda x: 4 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 3 + 0 * y
 
-        # temperature = discretization.get_temperature_sized_field(name='temperature')
-        # temperature_gradient = discretization.get_temperature_gradient_size_field()
+        # temperature = discretization.get_unknown_size_field(name='temperature')
+        # temperature_gradient = discretization.get_gradient_size_field()
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
@@ -172,16 +174,16 @@ def test_2D_mugrid_Noperator():
         du_fun_4 = lambda x: 4 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 3 + 0 * y
 
-        # temperature = discretization.get_temperature_sized_field(name='temperature')
-        # temperature_gradient = discretization.get_temperature_gradient_size_field()
+        # temperature = discretization.get_unknown_size_field(name='temperature')
+        # temperature_gradient = discretization.get_gradient_size_field()
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        nnu_inxyz = discretization.get_temperature_sized_field(name='nnu_inxyz')
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        nnu_inxyz = discretization.get_unknown_size_field(name='nnu_inxyz')
 
         u_iqnxyz = discretization.get_quad_field_scalar(name='temp_at_quads')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
 
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
@@ -220,7 +222,7 @@ def test_repro_broadcasting_error():
         # Shape is (2, 2, nb_quad, nx, ny)
         # weights shape is (nb_quad,)
 
-        div_field = discretization.get_displacement_sized_field(name='div')
+        div_field = discretization.get_unknown_size_field(name='div')
 
         # This should trigger the error if weights are not broadcasted correctly
         discretization.apply_gradient_transposed_operator_mugrid(
@@ -253,9 +255,9 @@ def test_3D_gradients_linear_conductivity():
         du_fun_3 = lambda y: 3 + 0 * y
         du_fun_0 = lambda z: 5 + 0 * z
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :, :],
@@ -309,9 +311,9 @@ def test_2D_gradients_bilinear_conductivity():
         du_fun_4 = lambda y: y  # np.cos(x)
         du_fun_3 = lambda x: x
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(name='gradient_of_temp')
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(name='gradient_of_temp')
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, 0, :, :],
@@ -372,11 +374,11 @@ def test_2D_gradients_linear_elasticity():
             du_fun_4 = lambda y: 4  # np.cos(x)
             du_fun_3 = lambda x: 3
 
-            u_inxyz = discretization.get_displacement_sized_field(name='displacement')
-            grad_u_ijqxyz = discretization.get_displacement_gradient_sized_field(
+            u_inxyz = discretization.get_unknown_size_field(name='displacement')
+            grad_u_ijqxyz = discretization.get_gradient_size_field(
                 name='gradient_of_displacement')
 
-            displacement_gradient_anal = discretization.get_displacement_gradient_sized_field(
+            displacement_gradient_anal = discretization.get_gradient_size_field(
                 name='anal_gradient_of_disp')
 
             u_inxyz.s[direction, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, :, :],
@@ -436,11 +438,11 @@ def test_2D_gradients_transposed_linear_conductivity():
         du_fun_4 = lambda x: 3 + 0 * x  # np.cos(x)
         du_fun_3 = lambda y: 4 + 0 * y
 
-        u_inxyz = discretization.get_temperature_sized_field(name='temperature')
-        grad_u_ijqxyz = discretization.get_temperature_gradient_size_field(
+        u_inxyz = discretization.get_unknown_size_field(name='temperature')
+        grad_u_ijqxyz = discretization.get_gradient_size_field(
             name='gradient_of_temp')
 
-        temperature_gradient_anal = discretization.get_temperature_gradient_size_field(
+        temperature_gradient_anal = discretization.get_gradient_size_field(
             name='anal_gradient_of_temp')
 
         u_inxyz.s[0, 0, :, :] = u_fun_4x3y(nodal_coordinates.s[0, :, :],
@@ -450,7 +452,7 @@ def test_2D_gradients_transposed_linear_conductivity():
 
         discretization.apply_gradient_operator_mugrid(u_inxyz, grad_u_ijqxyz)
 
-        div_flux_inxyz = discretization.get_temperature_sized_field(name='div_flux')
+        div_flux_inxyz = discretization.get_unknown_size_field(name='div_flux')
 
         discretization.apply_gradient_transposed_operator_mugrid(
             gradient_field_ijqxyz=grad_u_ijqxyz,
@@ -515,10 +517,10 @@ def test_2D_gradients_transposed_linear_elasticity():
             du_fun_4 = lambda x: 3 + 0 * x  # np.cos(x)
             du_fun_3 = lambda y: 4 + 0 * y
 
-            u_inxyz = discretization.get_displacement_sized_field(name='displacement')
-            grad_u_ijqxyz = discretization.get_displacement_gradient_sized_field(
+            u_inxyz = discretization.get_unknown_size_field(name='displacement')
+            grad_u_ijqxyz = discretization.get_gradient_size_field(
                 name='gradient_of_displacement')
-            grad_u_ijqxyz_anal = discretization.get_displacement_gradient_sized_field(
+            grad_u_ijqxyz_anal = discretization.get_gradient_size_field(
                 name='anal_gradient_of_disp')
 
             # assign displacement field
@@ -530,7 +532,7 @@ def test_2D_gradients_transposed_linear_elasticity():
 
             discretization.apply_gradient_operator_mugrid(u_inxyz, grad_u_ijqxyz)
             # copute grad transpose
-            force_inxyz_mugrid = discretization.get_displacement_sized_field(name='force')
+            force_inxyz_mugrid = discretization.get_unknown_size_field(name='force')
 
             discretization.apply_gradient_transposed_operator_mugrid(
                 gradient_field_ijqxyz=grad_u_ijqxyz,
@@ -592,9 +594,10 @@ def test_2D_system_matrix_symmetricity():
                 mat_1 = np.array([[1, 0], [0, 1]])
                 material_data_field_.s[...] = mat_1[:, :, np.newaxis, np.newaxis, np.newaxis]
             if problem_type == 'elasticity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation='small_strain')
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_,
+                                                        formulation='small_strain')
             elif problem_type == 'conductivity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation=None)
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_, formulation=None)
             # test symmetricity
 
             assert np.allclose(K, K.T, rtol=1e-15, atol=1e-14), \
@@ -635,9 +638,10 @@ def test_3D_system_matrix_symmetricity():
                 mat_1 = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1]])
                 material_data_field_.s[...] = mat_1[:, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis]
             if problem_type == 'elasticity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation='small_strain')
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_,
+                                                        formulation='small_strain')
             elif problem_type == 'conductivity':
-                K = discretization.get_system_matrix_mugrid(material_data_field_, formulation=None )
+                K = sparse_assembly.dense_system_matrix(discretization, material_data_field_, formulation=None)
 
             # test symmetricity
 
@@ -737,13 +741,10 @@ def test_2D_preconditioner_is_inverse_of_homogeneous_problem():
                                                           input_field_inxyz=x,
                                                           output_field_inxyz=Ax)
 
-            preconditioner = discretization.get_preconditioner_Green_mugrid(
-                reference_material_data_ijkl=ref_material_data)
+            preconditioner = preconditioners.green_symbol(discretization, ref_material_data)
 
             def M_fun(x, Px):
-                discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                                           input_nodal_field_fnxyz=x,
-                                                           output_nodal_field_fnxyz=Px)
+                preconditioners.apply_green_symbol(discretization, preconditioner, x, Px)
 
             # preconditioner_Fourier_old = discretization.get_preconditioner_NEW(
             #     reference_material_data_ijkl=mat_1)
@@ -815,13 +816,10 @@ def test_3D_preconditioner_is_inverse_of_homogeneous_problem():
                                                           input_field_inxyz=x,
                                                           output_field_inxyz=Ax)
 
-            preconditioner = discretization.get_preconditioner_Green_mugrid(
-                reference_material_data_ijkl=mat_1)
+            preconditioner = preconditioners.green_symbol(discretization, mat_1)
 
             def M_fun(x, Px):
-                discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                                           input_nodal_field_fnxyz=x,
-                                                           output_nodal_field_fnxyz=Px)
+                preconditioners.apply_green_symbol(discretization, preconditioner, x, Px)
 
             x_0 = discretization.get_unknown_size_field(name='x_0')
             x_0.s[...] = np.random.rand(*x_0.s.shape)
@@ -946,10 +944,7 @@ def test_elavuate_at_quad_points_2D_mesh(plot=False):
         # phase_field_0[0, 0] = linfunc(nodal_coordinates[0, 0])
         interpolated_field = discretization.get_quad_field_scalar(name='phase_field_at_quads')
 
-        interpolated_field = discretization.evaluate_field_at_quad_points(
-            nodal_field_fnxyz=phase_field_0,
-            quad_field_fqnxyz=interpolated_field,
-            quad_points_coords_iq=None)
+        discretization.apply_N_operator_mugrid(nodal_field_inxyz=phase_field_0, quad_field_ijqnxyz=interpolated_field)
 
         if plot:
             import matplotlib.pyplot as plt
@@ -1020,12 +1015,12 @@ def test_1Q_gradient_linear_field():
     quad_coords = disc.get_quad_points_coordinates()
 
     a, b, c = 4.0, 3.0, 5.0
-    u = disc.get_temperature_sized_field(name='u')
+    u = disc.get_unknown_size_field(name='u')
     u.s[0, 0] = (a * nodal_coords.s[0, 0]
                  + b * nodal_coords.s[1, 0]
                  + c * nodal_coords.s[2, 0])
 
-    grad_u = disc.get_temperature_gradient_size_field(name='grad_u')
+    grad_u = disc.get_gradient_size_field(name='grad_u')
     disc.apply_gradient_operator_mugrid(u, grad_u)
 
     # exclude periodic boundary pixels (last in each direction)
@@ -1052,7 +1047,7 @@ def test_1Q_system_matrix_symmetry():
     C = np.eye(3)
     mat.s[...] = C[:, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis]
 
-    K = disc.get_system_matrix_mugrid(mat, formulation=None)
+    K = sparse_assembly.dense_system_matrix(disc, mat, formulation=None)
     assert np.allclose(K, K.T, rtol=1e-14, atol=1e-13), \
         f"K not symmetric, max asymmetry: {np.abs(K - K.T).max()}"
 
@@ -1071,85 +1066,10 @@ def test_1Q_system_matrix_column_sum_zero():
     C = np.eye(3)
     mat.s[...] = C[:, :, np.newaxis, np.newaxis, np.newaxis, np.newaxis]
 
-    K = disc.get_system_matrix_mugrid(mat, formulation=None)
+    K = sparse_assembly.dense_system_matrix(disc, mat, formulation=None)
     col_sums = np.abs(K.sum(axis=0))
     assert np.allclose(col_sums, 0, atol=1e-12), \
         f"Column sums not zero, max: {col_sums.max()}"
-
-
-def _boundary_mask_discretization(nb_pixels, device='cpu'):
-    problem_type = 'elasticity'
-    my_cell = domain.PeriodicUnitCell(domain_size=[1] * len(nb_pixels), problem_type=problem_type)
-    return domain.Discretization(cell=my_cell,
-                                 nb_of_pixels_global=nb_pixels,
-                                 discretization_type='finite_element',
-                                 element_type='bilinear_rectangle' if len(nb_pixels) == 2 else 'trilinear_hexahedron',
-                                 device=device)
-
-
-def _global_boundary_mask(discretization, boundaries, width=1):
-    """Gather the local masks into the global mask (MPI-safe, host)."""
-    from mpi4py import MPI
-    from muFFTTO.tensor_operations import to_host
-    local = to_host(discretization.get_domain_boundary_pixel_mask(boundaries, width=width))
-    global_mask = np.zeros(discretization.nb_of_pixels_global, dtype=int)
-    index = tuple(np.asarray(discretization.fft.icoords).reshape(len(discretization.nb_of_pixels_global), -1))
-    global_mask[index] = local.reshape(-1)
-    return MPI.COMM_WORLD.allreduce(global_mask).astype(bool)
-
-
-@pytest.mark.parametrize('boundaries, width', [
-    (None, 1), ('left', 1), (['right'], 1), (['bottom', 'top'], 1), (['left', 'bottom'], 2), (None, 3)])
-def test_domain_boundary_pixel_mask_2D(boundaries, width):
-    nb_pixels = (8, 6)
-    discretization = _boundary_mask_discretization(nb_pixels)
-    mask = _global_boundary_mask(discretization, boundaries, width)
-
-    expected = np.zeros(nb_pixels, dtype=bool)
-    selected = ['left', 'right', 'bottom', 'top'] if boundaries is None else (
-        [boundaries] if isinstance(boundaries, str) else boundaries)
-    if 'left' in selected:
-        expected[:width, :] = True
-    if 'right' in selected:
-        expected[-width:, :] = True
-    if 'bottom' in selected:
-        expected[:, :width] = True
-    if 'top' in selected:
-        expected[:, -width:] = True
-    np.testing.assert_array_equal(mask, expected)
-
-
-def test_domain_boundary_pixel_mask_3D():
-    nb_pixels = (4, 5, 6)
-    discretization = _boundary_mask_discretization(nb_pixels)
-    mask = _global_boundary_mask(discretization, ['back', 'front'])
-    expected = np.zeros(nb_pixels, dtype=bool)
-    expected[:, :, 0] = expected[:, :, -1] = True
-    np.testing.assert_array_equal(mask, expected)
-    assert _global_boundary_mask(discretization, None).sum() == np.prod(nb_pixels) - np.prod(np.subtract(nb_pixels, 2))
-
-
-def test_domain_boundary_pixel_mask_invalid():
-    discretization = _boundary_mask_discretization((8, 6))
-    with pytest.raises(ValueError):
-        discretization.get_domain_boundary_pixel_mask('front')  # z boundary in 2D
-    with pytest.raises(ValueError):
-        discretization.get_domain_boundary_pixel_mask('middle')
-    with pytest.raises(ValueError):
-        discretization.get_domain_boundary_pixel_mask('left', width=0)
-
-
-def test_domain_boundary_pixel_mask_gpu():
-    cupy = pytest.importorskip('cupy')
-    try:
-        cupy.cuda.runtime.getDeviceCount()
-    except Exception:
-        pytest.skip('no GPU')
-    discretization = _boundary_mask_discretization((8, 6), device='gpu')
-    mask = discretization.get_domain_boundary_pixel_mask(['left', 'top'])
-    assert isinstance(mask, cupy.ndarray)
-    cpu_mask = _boundary_mask_discretization((8, 6)).get_domain_boundary_pixel_mask(['left', 'top'])
-    np.testing.assert_array_equal(mask.get(), cpu_mask)
 
 
 def test_nodal_points_coordinates_gpu_equals_cpu():

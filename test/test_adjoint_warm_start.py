@@ -11,7 +11,7 @@ The tolerance is now relative to the right-hand side.
 import numpy as np
 import pytest
 
-from muFFTTO import domain, material_models, solvers, topology_optimization
+from muFFTTO import domain, material_models, preconditioners, solvers, topology_optimization
 
 
 def setup_problem(n=16, p=3, contrast=1e-5, seed=3):
@@ -32,7 +32,7 @@ def setup_problem(n=16, p=3, contrast=1e-5, seed=3):
     C_field = discretization.get_material_data_size_field_mugrid(name='C_rho')
     C_field.s[...] = ((C_solid - C_void)[..., np.newaxis, np.newaxis, np.newaxis]
                       * np.power(rho_quad.s, p)[0, 0] + C_void[..., np.newaxis, np.newaxis, np.newaxis])
-    green = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_solid)
+    green = preconditioners.green_symbol(discretization, C_solid)
 
     def K_fun(x, Ax):
         discretization.apply_system_matrix_mugrid(material_data_field=C_field, input_field_inxyz=x,
@@ -40,8 +40,7 @@ def setup_problem(n=16, p=3, contrast=1e-5, seed=3):
 
     def M_fun(x, Px):
         discretization.fft.communicate_ghosts(x)
-        discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green, input_nodal_field_fnxyz=x,
-                                                   output_nodal_field_fnxyz=Px)
+        preconditioners.apply_green_symbol(discretization, green, x, Px)
 
     E = discretization.get_gradient_size_field(name='E')
     discretization.get_macro_gradient_field_mugrid(macro_gradient_ij=np.array([[0.0, 0.025], [0.025, 0.0]]),

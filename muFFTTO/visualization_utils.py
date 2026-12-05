@@ -125,7 +125,7 @@ def get_grid_coords_two_dim(discretization, grid_nodes_displacement_inxyz=None, 
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
     grid_nodes_displacement_inxyz : muGrid.Field, optional
         Grid displacement ``(2, n, Nx, Ny)`` to use instead of that of the discretization's grid.
     physical_coordinates : bool, optional
@@ -172,7 +172,7 @@ def get_deformed_grid_coords_two_dim(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization object; only
         ``get_nodal_points_coordinates_with_periodic_nodes()`` is used, which
         returns reference coordinates of shape ``(2, n, Nx+1, Ny+1)`` on the
@@ -258,7 +258,7 @@ def plot_deformed_solid_two_dim(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
     macro_gradient_ij : numpy.ndarray
         Macroscopic displacement gradient ``E`` of shape ``(2, 2)``.
     displacement_fluctuation : muGrid.Field

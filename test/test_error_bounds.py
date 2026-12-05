@@ -18,7 +18,7 @@ parent_dir = os.path.dirname(current_dir)
 if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
-from muFFTTO import domain, microstructure_library, solvers
+from muFFTTO import domain, microstructure_library, preconditioners, solvers
 from muFFTTO.error_bounds import DelayedEnergyErrorEstimate, TotalErrorStoppingRule, TwoSidedBounds2D
 
 PAPER_REPOSITORY = os.path.expanduser('~/Projects/_error_estimates_for_fft_based_homogenization')
@@ -33,6 +33,21 @@ def paper_code():
         sys.path.insert(0, PAPER_REPOSITORY)
     from simulations_scripts.paper_energy_norm.common import two_sided
     return two_sided
+
+
+def as_in_paper(discretization):
+    """The discretization with the two methods the paper's code calls: they were methods of the discretization when
+    the paper was written and are now the functions green_symbol and apply_green_symbol of muFFTTO.preconditioners."""
+    def get_preconditioner_Green_mugrid(reference_material_data_ijkl):
+        return preconditioners.green_symbol(discretization, reference_material_data_ijkl)
+
+    def apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks, input_nodal_field_fnxyz, output_nodal_field_fnxyz):
+        preconditioners.apply_green_symbol(discretization, preconditioner_Fourier_fnfnqks, input_nodal_field_fnxyz,
+                                           output_nodal_field_fnxyz)
+
+    discretization.get_preconditioner_Green_mugrid = get_preconditioner_Green_mugrid
+    discretization.apply_preconditioner_mugrid = apply_preconditioner_mugrid
+    return discretization
 
 
 class SquareInclusion:
@@ -60,7 +75,7 @@ class SquareInclusion:
         self.rhs = d.get_unknown_size_field(name='rhs_field')
         d.get_rhs_mugrid(material_data_field_ijklqxyz=self.material, macro_gradient_field_ijqxyz=self.E_field,
                          rhs_inxyz=self.rhs)
-        self.green = np.array(d.get_preconditioner_Green_mugrid(reference_material_data_ijkl=np.eye(2)).s)
+        self.green = np.array(preconditioners.green_symbol(d, np.eye(2)).s)
 
     def K(self, x, Ax):
         self.discretization.apply_system_matrix_mugrid(material_data_field=self.material, input_field_inxyz=x,
@@ -70,8 +85,7 @@ class SquareInclusion:
     def M(self, x, Px):
         self.discretization.fft.communicate_ghosts(x)
         green = type('Field', (), {'s': self.green})()
-        self.discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green,
-                                                        input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=Px)
+        preconditioners.apply_green_symbol(self.discretization, green, x, Px)
 
     def field(self, name, values=None):
         field = self.discretization.get_unknown_size_field(name=name)
@@ -126,7 +140,7 @@ def problem(request):
 
 def test_two_sided_bounds_match_paper(problem):
     two_sided = paper_code()
-    paper = two_sided.TwoSidedBounds(problem.discretization, problem.material, problem.E_field, E)
+    paper = two_sided.TwoSidedBounds(as_in_paper(problem.discretization), problem.material, problem.E_field, E)
     ours = TwoSidedBounds2D(problem.discretization, problem.material, problem.E_field, E)
     snapshots, _ = problem.iterates(maxiter=40)
     u = problem.field('bounds_iterate')
@@ -207,7 +221,8 @@ def test_stop_matches_paper_rule(problem):
     """With the PT upper estimate (alg='estimate' in the paper's code) and without dual steps, the rule stops at
     the same iteration as the paper's AdaptivePrimalDual."""
     two_sided = paper_code()
-    paper_bounds = two_sided.TwoSidedBounds(problem.discretization, problem.material, problem.E_field, E)
+    paper_bounds = two_sided.TwoSidedBounds(as_in_paper(problem.discretization), problem.material, problem.E_field,
+                                            E)
     spectrum_lower_bound = min(1.0, float(problem.material.s[0, 0].min()))     # C_ref = I, isotropic phases
     paper_rule = two_sided.AdaptivePrimalDual(paper_bounds, spectrum_lower_bound, theta=0.1, max_burst=0,
                                               alg='estimate')

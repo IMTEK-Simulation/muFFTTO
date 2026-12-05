@@ -1,4 +1,4 @@
-"""Tests of domain.ScaledMaterial: C(x) = sum_k s_k(x) C_k.
+"""Tests of material_data.ScaledMaterial: C(x) = sum_k s_k(x) C_k.
 
 The reference is always the plain contraction with the full tangent per quadrature point (einsum, or the
 non-ScaledMaterial code path of the Discretization), for
@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from muFFTTO import domain
+from muFFTTO import material_data
 from muFFTTO import material_models
 from muFFTTO.tensor_operations import to_host
 
@@ -81,7 +82,7 @@ def test_apply_matches_einsum(device, dim, element_type, nb_pixels, problem_type
     C_1, C_2 = rng.normal(size=tensor_shape), rng.normal(size=tensor_shape)
     s_1 = rng.uniform(0.1, 2.0, size=g.shape[2:])
 
-    material = domain.ScaledMaterial([(xp.asarray(s_1), C_1), (0.3, C_2)])
+    material = material_data.ScaledMaterial([(xp.asarray(s_1), C_1), (0.3, C_2)])
     expected = _reference([(s_1, C_1), (0.3, C_2)], g_host, transposed)
 
     np.testing.assert_allclose(to_host(material.apply(g, transposed=transposed, low_memory=low_memory)), expected,
@@ -100,7 +101,7 @@ def test_apply_out(device, dim, element_type, nb_pixels, low_memory):
     gradient.s[...] = xp.asarray(rng.normal(size=gradient.s.shape))
     C = rng.normal(size=(dim,) * 4)
     s = xp.asarray(rng.uniform(0.1, 2.0, size=gradient.s.shape[2:]))
-    material = domain.ScaledMaterial([(s, C)])
+    material = material_data.ScaledMaterial([(s, C)])
     expected = to_host(material.apply(gradient.s))
 
     out = xp.zeros(expected.shape)
@@ -125,9 +126,9 @@ def test_scale_types(device, dim, element_type, nb_pixels):
     s = rng.uniform(0.1, 2.0, size=g.shape[2:])
     scale_field = discretization.get_quad_field_scalar(name='test_scale')
 
-    by_array = domain.ScaledMaterial([(xp.asarray(s), C)])
-    by_field = domain.ScaledMaterial([(scale_field, C)])
-    by_callable = domain.ScaledMaterial([(lambda: 1.0 / scale_field.s[0, 0], C)])
+    by_array = material_data.ScaledMaterial([(xp.asarray(s), C)])
+    by_field = material_data.ScaledMaterial([(scale_field, C)])
+    by_callable = material_data.ScaledMaterial([(lambda: 1.0 / scale_field.s[0, 0], C)])
     scale_field.s[0, 0] = xp.asarray(s)                           # set after the materials were built
     expected = _reference([(s, C)], g_host, transposed=False)
 
@@ -135,7 +136,7 @@ def test_scale_types(device, dim, element_type, nb_pixels):
     np.testing.assert_allclose(to_host(by_field.apply(g)), expected, rtol=1e-12)
     np.testing.assert_allclose(to_host(by_callable.apply(g)), _reference([(1.0 / s, C)], g_host, transposed=False),
                                rtol=1e-12)
-    np.testing.assert_allclose(to_host(domain.ScaledMaterial([(2.5, C)]).apply(g)),
+    np.testing.assert_allclose(to_host(material_data.ScaledMaterial([(2.5, C)]).apply(g)),
                                2.5 * _reference([(1.0, C)], g_host, False), rtol=1e-12)
 
 
@@ -143,10 +144,10 @@ def test_scale_types(device, dim, element_type, nb_pixels):
 def test_minor_symmetric_flag(dim):
     C = _isotropic(dim)
     rng = np.random.default_rng(3)
-    assert domain.ScaledMaterial([(1.0, C)]).minor_symmetric
-    assert domain.ScaledMaterial([(1.0, C), (0.5, 2 * C)]).minor_symmetric
-    assert not domain.ScaledMaterial([(1.0, C), (0.5, rng.normal(size=(dim,) * 4))]).minor_symmetric
-    assert not domain.ScaledMaterial([(1.0, np.eye(dim))]).minor_symmetric      # conductivity
+    assert material_data.ScaledMaterial([(1.0, C)]).minor_symmetric
+    assert material_data.ScaledMaterial([(1.0, C), (0.5, 2 * C)]).minor_symmetric
+    assert not material_data.ScaledMaterial([(1.0, C), (0.5, rng.normal(size=(dim,) * 4))]).minor_symmetric
+    assert not material_data.ScaledMaterial([(1.0, np.eye(dim))]).minor_symmetric      # conductivity
 
 
 def _full_field(discretization, s, C):
@@ -171,7 +172,7 @@ def test_system_matrix_matches_full_field(device, dim, element_type, nb_pixels, 
     discretization = _discretization(dim, element_type, nb_pixels, 'elasticity', device)
     C = _isotropic(dim)
     s = rng.uniform(0.1, 2.0, size=discretization.get_quad_field_scalar(name='test_shape').s.shape[2:])
-    scaled, full = domain.ScaledMaterial([(_xp(device).asarray(s), C)]), _full_field(discretization, s, C)
+    scaled, full = material_data.ScaledMaterial([(_xp(device).asarray(s), C)]), _full_field(discretization, s, C)
     assert scaled.minor_symmetric
 
     u = discretization.get_unknown_size_field(name='test_u')
@@ -192,7 +193,7 @@ def test_stress_field_matches_full_field(device, dim, element_type, nb_pixels):
     discretization = _discretization(dim, element_type, nb_pixels, 'elasticity', device)
     C = _isotropic(dim)
     s = rng.uniform(0.1, 2.0, size=discretization.get_quad_field_scalar(name='test_shape').s.shape[2:])
-    scaled, full = domain.ScaledMaterial([(_xp(device).asarray(s), C)]), _full_field(discretization, s, C)
+    scaled, full = material_data.ScaledMaterial([(_xp(device).asarray(s), C)]), _full_field(discretization, s, C)
 
     u = discretization.get_unknown_size_field(name='test_u')
     u.s[...] = _xp(device).asarray(rng.normal(size=u.s.shape))
@@ -220,14 +221,14 @@ def test_system_matrix_small_strain_not_minor_symmetric(device, dim, element_typ
     C_R = 0.5 * (C + C.transpose(0, 1, 3, 2))
     s = rng.uniform(0.1, 2.0, size=discretization.get_quad_field_scalar(name='test_shape').s.shape[2:])
     s = _xp(device).asarray(s)
-    assert not domain.ScaledMaterial([(s, C)]).minor_symmetric
+    assert not material_data.ScaledMaterial([(s, C)]).minor_symmetric
 
     u = discretization.get_unknown_size_field(name='test_u')
     u.s[...] = _xp(device).asarray(rng.normal(size=u.s.shape))
     Ku_small = discretization.get_unknown_size_field(name='test_Ku_small')
     Ku_R = discretization.get_unknown_size_field(name='test_Ku_R')
-    discretization.apply_system_matrix_mugrid(domain.ScaledMaterial([(s, C)]), u, Ku_small, formulation='small_strain')
-    discretization.apply_system_matrix_mugrid(domain.ScaledMaterial([(s, C_R)]), u, Ku_R, formulation='finite_strain')
+    discretization.apply_system_matrix_mugrid(material_data.ScaledMaterial([(s, C)]), u, Ku_small, formulation='small_strain')
+    discretization.apply_system_matrix_mugrid(material_data.ScaledMaterial([(s, C_R)]), u, Ku_R, formulation='finite_strain')
 
     _assert_fields_close(Ku_small, Ku_R)
 
@@ -251,7 +252,7 @@ def test_low_memory_same_system_matrix(device, dim, element_type, nb_pixels):
         u.s[...] = _xp(device).asarray(rng.normal(size=u.s.shape))
         Ku_scaled = discretization.get_unknown_size_field(name='test_Ku_scaled')
         Ku_ref = discretization.get_unknown_size_field(name='test_Ku_ref')
-        discretization.apply_system_matrix_mugrid(domain.ScaledMaterial([(_xp(device).asarray(s), C)]), u, Ku_scaled)
+        discretization.apply_system_matrix_mugrid(material_data.ScaledMaterial([(_xp(device).asarray(s), C)]), u, Ku_scaled)
         discretization.apply_system_matrix_mugrid(C, u, Ku_ref)
         results.append((to_host(Ku_scaled.s).copy(), to_host(Ku_ref.s).copy()))
     for fast, low in zip(*results):

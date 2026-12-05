@@ -3,6 +3,45 @@ This file lists all changes to the code
 Unreleased
 ----------
 
+* Split of `domain.py`, the module layout of the restructuring (before the rename to muMechanics):
+  - `domain.py` keeps the physical problem, `PeriodicUnitCell` and `Domain`; the `Discretization` (grid, fields,
+    operators, system matrix) is in the new `discretization.py`. `domain.Discretization` stays importable.
+  - `discretization_library.py` is now `elements.py`.
+  - The Green and Jacobi building blocks moved from the discretization to `preconditioners.py`, the dense system
+    matrix to `sparse_assembly.py`.
+  - One field getter per shape (22 became 9), one Hessian operator for scalars and vectors, one integral over the
+    cell (`integrate_over_cell`, which no longer changes its argument).
+  - Removed without replacement (no caller): the numpy constitutive maps `apply_material_data`,
+    `evaluate_material_model` and `apply_material_data_{elasticity,conductivity}`, `scale_field_mugrid`, `roll`,
+    `get_discretization_info`, `get_domain_boundary_pixel_mask` (superseded by `Domain`), the module functions
+    `compute_stress_difference`, `integrate_flux_field`, `get_gauss_points_and_weights`, and in `elements.py` the
+    helpers of the flat node layout (issue #11).
+  - Results are unchanged: the moved Green symbol, Jacobi diagonal and element stencils are bit for bit those of
+    before, and every example prints the same numbers.
+
+  Old names and their replacements (methods of `Discretization` unless a module is named):
+
+  | old | new |
+  |---|---|
+  | `get_temperature_sized_field`, `get_displacement_sized_field` | `get_unknown_size_field` |
+  | `get_temperature_gradient_size_field`, `get_displacement_gradient_sized_field`, `get_strain_sized_field`, `get_stress_sized_field` | `get_gradient_size_field` |
+  | `get_{temperature,displacement}_hessian_size_field(_mugrid_compatible)` | `get_hessian_size_field` |
+  | `get_displacement_laplacian_at_quad_field` | `get_laplacian_size_field` |
+  | `get_gradient_of_scalar_field(name)` | `get_custom_size_quad_field(name, (1, d))` |
+  | `get_material_data_size_field`, `get_temperature_material_data_size_field` | `get_material_data_size_field_mugrid` |
+  | `apply_hessian_operator(_transposed)_to_{scalar,vector}_field_mugrid` | `apply_hessian_operator(_transposed)_mugrid` |
+  | `get_rhs`, `get_macro_gradient_field`, `get_homogenized_stress`, `get_rhs_explicit_stress` | the `_mugrid` methods |
+  | `evaluate_field_at_quad_points` | `apply_N_operator_mugrid` |
+  | `integrate_over_cell_mugrid` (multiplied its argument by the weights) | `integrate_over_cell` |
+  | `apply_quadrature_weights(_conductivity, _elasticity)`, `apply_quadrature_weights_on_gradient_field` | `apply_quadrature_weights_on_gradient_field_mugrid`, `integrate_over_cell` |
+  | `get_preconditioner_Green_mugrid(C_ref, ...)` | `preconditioners.green_symbol(disc, C_ref, ...)` |
+  | `apply_preconditioner_mugrid(G, r, z)` | `preconditioners.apply_green_symbol(disc, G, r, z)` |
+  | `get_preconditioner_Jacobi_mugrid(material, ...)` | `preconditioners.jacobi_inverse_sqrt(disc, material=..., ...)`; `constitutive=` is gone, pass the explicit-stress system matrix as `operator=` |
+  | `get_system_matrix_mugrid(material, formulation)` | `sparse_assembly.dense_system_matrix(disc, material, formulation)` |
+  | `domain.ScaledMaterial`, `domain.quad_point_blocks` | `material_data.ScaledMaterial`, `tensor_operations.quad_point_blocks` |
+  | `domain.integrate_field`, `domain.GlobalReduction` | `discretization.integrate_field`, `discretization.GlobalReduction` |
+  | `discretization_library.get_shape_function_gradient_matrix(domain, element_type)` | `elements.attach_element(discretization, element_type)` |
+
 * Adapted grids, step A1 of the restructuring: `Discretization(..., grid='regular' | 'adapted')`.
   The adaptation is separate from the discretization: `grid='adapted'` starts as the regular grid, and
   `disc.grid.set_grid_deformation(x, phase=None)` moves its vertices to `x` (from any algorithm), as often as needed.
@@ -222,8 +261,8 @@ Unreleased
     pixel-local tangent (equals the matrix-free operator), `bordered` for an extra macroscopic unknown.
   - `solvers_nonlinear.trust_region_exact`: trust-region Newton with the exact subproblem (More-Sorensen, hard
     case), reports the negative eigenvalues of the Hessian at the solution (buckling).
-* `ScaledMaterial` moved to `muFFTTO/material_data.py` (still `domain.ScaledMaterial`); `quad_point_blocks` to
-  `tensor_operations` (still `domain.quad_point_blocks`).
+* `ScaledMaterial` moved to `muFFTTO/material_data.py`; `quad_point_blocks` to `tensor_operations` (both still
+  available from `domain` until its split, above).
 * Fixed `Discretization.subdomain_locations_no_buffers` (+1 per axis under MPI).
 
 * Consolidation (2026-11-18, `maintenance/CONSOLIDATION_PLAN.md`): muFFTTO is the readable prototyping library;

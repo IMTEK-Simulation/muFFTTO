@@ -149,7 +149,7 @@ The preconditioner is selected with `preconditioner_type`. All scripts use
 * `'Green'`: the FFT-diagonal Green operator of the homogeneous reference material
   $\mathbb C_1$ (`preconditioners.Green`). It is built once.
 * `'Jacobi'`: $\mathrm{diag}(K)^{-1}$, applied as `K_diag**2 * x`, because
-  `get_preconditioner_Jacobi_mugrid` returns $\mathrm{diag}(K)^{-1/2}$.
+  `preconditioners.jacobi_inverse_sqrt` returns $\mathrm{diag}(K)^{-1/2}$.
 * `'Green_Jacobi'`: $M^{-1} = J\,G\,J$ with $J = \mathrm{diag}(K(\rho))^{-1/2}$. Because the
   material changes with $\rho$, $J$ is recomputed in every objective evaluation.
 
@@ -311,7 +311,7 @@ load case. `:124` sets $p = 2$ and `:139` sets $w = \texttt{weight}/L$.
 * **Physics** (`:14, 18`): `problem_type = 'conductivity'`. The script imports
   `topology_optimization_conductivity as topology_optimization`, which re-exports the same
   phase-field functions. The unknown is a scalar temperature fluctuation
-  (`get_temperature_sized_field`, `:105-106`). Material tensors are $2\times2$
+  (`get_unknown_size_field`, `:98-99`). Material tensors are $2\times2$
   (`:57-61`, contrast $10^{-4}$). `K_fun` uses no `formulation` argument (`:196-199`).
 * **Load cases** (`:76-79`): two unit temperature gradients, $\mathbf e_1$ and $\mathbf e_2$.
   **Target** (`:88-99`): $\mathbb C_t = \mathrm{diag}(0.5, 0.1)$, so the target fluxes are
@@ -388,7 +388,7 @@ set $\{0, 1/n, \dots, 1\}$. It is **serial only** (`assert MPI.COMM_WORLD.size =
 
 * **Discretization** (`:21, 25-26`): `trilinear_hexahedron_1Q` (8-node hexahedron, one
   Gauss point) on a 15x15x15 grid of the unit cube, giving $\eta = 1/15$. The one-point
-  rule is rank deficient (hourglass modes); see `discretization_library.py`.
+  rule is rank deficient (hourglass modes); see `elements.py`.
 * **Material**: contrast $10^{-3}$ (`:31`). The SIMP broadcast has one extra `np.newaxis`
   for $z$ (`:159-161`, `:483-489`).
 * **Load cases** (`:79-81`): only the three uniaxial strains

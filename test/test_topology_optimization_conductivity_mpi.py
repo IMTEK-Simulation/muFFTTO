@@ -34,6 +34,7 @@ import pytest
 from mpi4py import MPI
 
 from muFFTTO import domain
+from muFFTTO import preconditioners
 from muFFTTO import solvers
 from muFFTTO import topology_optimization_conductivity as topology_optimization
 
@@ -119,14 +120,11 @@ def make_objective_function(discretization, preconditioner_type='Green_Jacobi'):
     discretization.get_macro_gradient_field_mugrid(macro_gradient_ij=MACRO_GRADIENT,
                                                    macro_gradient_field_ijqxyz=macro_gradient_field_ijqxyz)
 
-    preconditioner_Green = discretization.get_preconditioner_Green_mugrid(
-        reference_material_data_ijkl=CONDUCTIVITY_C_0)
+    preconditioner_Green = preconditioners.green_symbol(discretization, CONDUCTIVITY_C_0)
 
     def M_fun_Green(x, Px):
         discretization.fft.communicate_ghosts(x)
-        discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner_Green,
-                                                   input_nodal_field_fnxyz=x,
-                                                   output_nodal_field_fnxyz=Px)
+        preconditioners.apply_green_symbol(discretization, preconditioner_Green, x, Px)
 
     def my_objective_function(phase_field_1nxyz):
         # Phase field in quadrature points
@@ -159,18 +157,15 @@ def make_objective_function(discretization, preconditioner_type='Green_Jacobi'):
 
         M_fun = M_fun_Green
         if preconditioner_type == 'Green_Jacobi':
-            K_diag_alg = discretization.get_preconditioner_Jacobi_mugrid(
-                material_data_field_ijklqxyz=material_data_field_C_0_rho_ijklqxyz)
+            K_diag_alg = preconditioners.jacobi_inverse_sqrt(discretization,
+                                                             material=material_data_field_C_0_rho_ijklqxyz)
 
             def M_fun_Green_Jacobi(x, Px):
                 discretization.fft.communicate_ghosts(x)
                 x_jacobi_temp = discretization.get_unknown_size_field(name='x_jacobi_temp')
 
                 x_jacobi_temp.s[...] = K_diag_alg.s * x.s
-                discretization.apply_preconditioner_mugrid(
-                    preconditioner_Fourier_fnfnqks=preconditioner_Green,
-                    input_nodal_field_fnxyz=x_jacobi_temp,
-                    output_nodal_field_fnxyz=Px)
+                preconditioners.apply_green_symbol(discretization, preconditioner_Green, x_jacobi_temp, Px)
 
                 Px.s[...] = K_diag_alg.s * Px.s
                 discretization.fft.communicate_ghosts(Px)
@@ -202,7 +197,7 @@ def make_objective_function(discretization, preconditioner_type='Green_Jacobi'):
             maxiter=10000,
         )
 
-        homogenized_flux = discretization.get_homogenized_stress(
+        homogenized_flux = discretization.get_homogenized_stress_mugrid(
             material_data_field_ijklqxyz=material_data_field_C_0_rho_ijklqxyz,
             displacement_field_inxyz=temperature_field,
             macro_gradient_field_ijqxyz=macro_gradient_field_ijqxyz)

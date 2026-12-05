@@ -49,7 +49,7 @@ three changes:
     physical quadrature weights   W_x              = W J
     weak divergence               B_x^T W_x sigma  = B^T W [J sigma . F^-T]
 
-and the system matrix is ``K u = B_x^T W_x C B_x u``. :class:`muFFTTO.domain.Discretization` applies these changes
+and the system matrix is ``K u = B_x^T W_x C B_x u``. :class:`muFFTTO.discretization.Discretization` applies these changes
 in its gradient operator, its transposed gradient operator and its quadrature weights. The system matrix, the
 right-hand side, stresses, energies and everything built from them therefore work on every grid, for small and
 finite strain (the first Piola-Kirchhoff stress is pulled back like any flux); the material models never see the

@@ -6,7 +6,7 @@ optimization. It is written for a new PhD student who knows basic continuum
 mechanics and finite elements but has not met FFT-accelerated homogenization
 before. Each concept is linked to the code that implements it, using function
 and attribute names (e.g. `Discretization.apply_gradient_operator_mugrid`) and
-file paths (e.g. `muFFTTO/domain.py`). Where the code departs from the textbook
+file paths (e.g. `muFFTTO/discretization.py`). Where the code departs from the textbook
 version (sign conventions, which norm CG uses, index order), the text says so.
 
 The per-example walkthroughs in [`docs/examples/`](examples/) link back to the
@@ -356,7 +356,7 @@ functional.
 
 ### 4.2 Element library
 
-`muFFTTO/discretization_library.py` defines the elements. Each `Element`
+`muFFTTO/elements.py` defines the elements. Each `Element`
 factory writes `shape_functions(xi)` in `jax.numpy` and gets first and second
 derivatives by automatic differentiation. Every pixel is an affine image of
 the reference element with constant Jacobian `jacobian_of_pixel`, so the
@@ -373,7 +373,7 @@ operators are computed once for one pixel.
 | `trilinear_hexahedron` | 3 | Q1 hexahedron | 8 (2×2×2 Gauss) | 1 |
 | `trilinear_hexahedron_1Q` | 3 | Q1 hex, one-point (under-)integration | 1 | 1 |
 
-`get_shape_function_gradient_matrix(domain, element_type)` attaches the
+`attach_element(discretization, element_type)` attaches the
 element data to the `Discretization`:
 
 * `quadrature_weights` `(q,)`: **physical** weights that already include the
@@ -432,18 +432,19 @@ $N$ maps nodal values to quadrature-point values,
 $u(x_q) = \sum_a N^a(x_q)u^a$. Its weighted transpose $N^TW$ pulls a
 quadrature-point density back to the nodes. Topology optimization uses this to
 turn $\partial f/\partial\rho(x_q)$ into a nodal sensitivity (chain rule
-through the interpolation). `evaluate_field_at_quad_points` does the same job
-as `apply_N_operator_mugrid`.
+through the interpolation).
 
 ### 4.5 muGrid fields, `.s`/`.sg`, ghost layers
 
 All fields are `muGrid.Field` objects from
 `Discretization.field_collection` (real space) or `ffield_collection`
-(Fourier space). Factories:
-`get_unknown_size_field`, `get_gradient_size_field`,
-`get_material_data_size_field_mugrid`, `get_scalar_field` (`[1, n, x, y]`),
-`get_quad_field_scalar` (`[1, 1, q, x, y]`), `get_strain_sized_field`,
-`get_displacement_gradient_sized_field`, and others.
+(Fourier space). Factories, one per shape: `get_unknown_size_field`
+(`[f, n, x, y]`), `get_gradient_size_field` (`[f, d, q, x, y]`),
+`get_hessian_size_field` (`[f, d, d, q, x, y]`), `get_laplacian_size_field`
+(`[f, 1, q, x, y]`), `get_material_data_size_field_mugrid`, `get_scalar_field`
+(`[1, n, x, y]`), `get_quad_field_scalar` (`[1, 1, q, x, y]`), and
+`get_custom_size_nodal_field` / `get_custom_size_quad_field` for any other
+components.
 
 * `field.s` is a NumPy view of the locally owned data (no ghosts).
   `field.sg` includes the ghost layers.
@@ -502,7 +503,7 @@ with minor symmetry, which is checked (Section 2.3).
 | $K x$ | `apply_system_matrix_mugrid(material_data_field, input_field_inxyz, output_field_inxyz, formulation=None)` |
 | nonlinear residual $-B^TW\sigma(\nabla u)$ | `get_rhs_explicit_stress_mugrid(stress_function, gradient_field_ijqxyz, rhs_inxyz)` |
 | $K x$ with a constitutive callable | `apply_system_matrix_mugrid_explicit_stress(constitutive, input_field_inxyz, output_field_inxyz)` |
-| dense $K$ (debugging, tiny grids, 1 rank) | `get_system_matrix_mugrid(material_data_field, formulation)` |
+| dense $K$ (debugging, tiny grids, 1 rank) | `sparse_assembly.dense_system_matrix(discretization, material, formulation)` |
 
 ### 5.2 Matrix-free operator
 
@@ -595,7 +596,7 @@ The code (`muFFTTO.preconditioners`, every preconditioner a callable `P(r, z)`):
   `muGrid.Preconditioners.make_reference_stiffness_preconditioner`, assembled from the impulse response of
   muFFTTO's $K^{\rm ref}$ (any element and formulation). Several nodes per pixel, or a regular reference
   (`invert_zero_mode`, e.g. the damage operator with its mass term, given as `operator`): muFFTTO's block inverse,
-  `Discretization.get_preconditioner_Green_mugrid` + `apply_preconditioner_mugrid`, which apply $K^{\rm ref}$ to a
+  `preconditioners.green_symbol` + `preconditioners.apply_green_symbol`, which apply $K^{\rm ref}$ to a
   unit impulse at DOF `(f, n)` of the origin pixel, FFT the response and invert each block.
 * `preconditioners.Jacobi`, `preconditioners.GreenJacobi` ($D^{-1/2} G D^{-1/2}$, muGrid's
   `GreenJacobiPreconditioner`; reference $2\mu\,\mathbb I_{\rm sym}$, `preconditioners.isotropic_identity`) with
@@ -619,14 +620,14 @@ The code (`muFFTTO.preconditioners`, every preconditioner a callable `P(r, z)`):
 
 ### 5.5 Jacobi and Green–Jacobi preconditioners
 
-* `get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz, formulation=None)`
-  returns the field `'jacobi_diagonal_inxyz'` holding $D^{-1/2}$, where
+* `preconditioners.jacobi_inverse_sqrt(discretization, material, formulation=None)`
+  returns the field `'jacobi_inverse_sqrt'` holding $D^{-1/2}$, where
   $D = \mathrm{diag}(K)$. It never assembles $K$. Instead it applies
   $K$ to **Dirac combs**: ones on every second pixel in each direction, for
   one component at a time. Linear-element stencils reach only one pixel
   away, so the response at the comb points equals $K_{ii}$. This takes
-  $f\cdot 2^d$ operator applications, needs even grid sizes, and assumes one
-  node per pixel. Zero diagonal entries (pure void) are replaced by
+  $f\cdot 2^d$ operator applications ($f\cdot n\cdot 2^d$ with $n$ nodes per
+  pixel, e.g. Q2) and needs even grid sizes. Zero diagonal entries (pure void) are replaced by
   `zero_threshold`.
 * Jacobi alone: `Px = D^{-1/2} * D^{-1/2} * x` (see `M_fun_Jacobi` in the
   TO examples).
@@ -716,8 +717,9 @@ solve. Related helpers:
 
 * `get_stress_field_mugrid` and `get_flux_field_mugrid` return the local
   fields $\sigma(x_q)$.
-* `integrate_over_cell_mugrid(stress_field)` gives $\sum w_q\sigma$ without
-  dividing by $\lvert Y\rvert$. Note that it scales its argument in place.
+* `integrate_over_cell(stress_field)` gives $\sum w_q\sigma$ without
+  dividing by $\lvert Y\rvert$ (a field or an array; the argument is not
+  changed).
 * `get_homogenized_stress_mugrid_explicit_stress(constitutive, ...)` handles
   nonlinear constitutive callables.
 
@@ -1046,13 +1048,13 @@ C.s[..., disc.grid.phase == 0] = C_inclusion                            # one ma
 disc.apply_system_matrix_mugrid(C, u, Ku, formulation='small_strain')   # the physical K
 ```
 
-The three changes of §8.2 live in `muFFTTO/domain.py` and nowhere else:
+The three changes of §8.2 live in `muFFTTO/discretization.py` and nowhere else:
 
 | method | on an adapted grid |
 |---|---|
 | `apply_gradient_operator_mugrid` (and the symmetrized one) | $B u \to (B u)\,F^{-1}$ (`grid.apply_F_inv`) |
 | `apply_gradient_transposed_operator_mugrid` | $\sigma \to J\,\sigma\,F^{-T}$ before $B^T W$ (`grid.apply_F_inv_transposed`, $\times J$ with the weights) |
-| `apply_N_transposed_operator_mugrid`, quadrature weights, `apply_quadrature_weights*`, `integrate_over_cell*` | $W \to W J$ |
+| `apply_N_transposed_operator_mugrid`, quadrature weights, `apply_quadrature_weights_on_gradient_field_mugrid`, `integrate_over_cell` | $W \to W J$ |
 | `get_nodal_points_coordinates`, `get_quad_points_coordinates` | $X \to x = X + d$ (the local pixels of every MPI rank) |
 
 Everything built from them (system matrix, right-hand side, stresses,
@@ -1634,12 +1636,13 @@ Variable names carry their array layout as a suffix. For example,
 |---|---|---|
 | unknown, rhs, adjoint | `[f, n, x, y(, z)]` | `get_unknown_size_field` |
 | phase field / nodal scalar | `[1, n, x, y(, z)]` | `get_scalar_field` |
-| gradient / strain / stress / flux | `[f, d, q, x, y(, z)]` | `get_gradient_size_field`, `get_strain_sized_field`, `get_stress_sized_field` |
+| gradient / strain / stress / flux | `[f, d, q, x, y(, z)]` | `get_gradient_size_field` |
+| Hessian / Laplacian of the unknown | `[f, d, d, q, x, y(, z)]` / `[f, 1, q, x, y(, z)]` | `get_hessian_size_field` / `get_laplacian_size_field` |
 | scalar at quadrature points ($\lambda$, $\mu$, $\det F$, $\rho(x_q)$) | `[1, 1, q, x, y(, z)]` | `get_quad_field_scalar` |
 | conductivity tensor | `[d, d, q, x, y(, z)]` | `get_material_data_size_field_mugrid` |
 | stiffness / tangent | `[d, d, d, d, q, x, y(, z)]` | `get_material_data_size_field_mugrid` |
-| Green preconditioner | `[f, n, f, n, ξ...]` (complex) | `get_preconditioner_Green_mugrid` |
-| Jacobi scaling $D^{-1/2}$ | `[f, n, x, y(, z)]` | `get_preconditioner_Jacobi_mugrid` |
+| Green preconditioner | `[f, n, f, n, ξ...]` (complex) | `preconditioners.green_symbol` |
+| Jacobi scaling $D^{-1/2}$ | `[f, n, x, y(, z)]` | `preconditioners.jacobi_inverse_sqrt` |
 | gradient stencil `B_grad_at_pixel_dqnijk` | `[d, q, n, 2, 2(, 2)]` | element data |
 
 ### 10.3 Glossary

@@ -8,9 +8,10 @@ import warnings
 import numpy as np
 import pytest
 
-from muFFTTO import domain
+from muFFTTO import discretization, domain
 from muFFTTO import material_models
 from muFFTTO import microstructure_library
+from muFFTTO import preconditioners
 from muFFTTO import solvers
 from muFFTTO import solvers_nonlinear
 
@@ -74,20 +75,18 @@ def test_green_preconditioner_inverts_regular_operator_with_zero_mode():
         disc.apply_N_transposed_operator_mugrid(quad_field_ijqxyz=temp_q, nodal_field_inxyz=temp_n)
         output_field_inxyz.s[...] += temp_n.s
 
-    green = disc.get_preconditioner_Green_mugrid(reference_material_data_ijkl=None,
-                                                 operator=operator, invert_zero_mode=True)
+    green = preconditioners.green_symbol(disc, operator=operator, invert_zero_mode=True)
     x = disc.get_unknown_size_field(name='x_regular_op')
     Kx = disc.get_unknown_size_field(name='Kx_regular_op')
     MKx = disc.get_unknown_size_field(name='MKx_regular_op')
     x.s[...] = np.random.default_rng(1).random(x.s.shape) + 2.0  # nonzero mean
     operator(x, Kx)
-    disc.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green,
-                                     input_nodal_field_fnxyz=Kx, output_nodal_field_fnxyz=MKx)
+    preconditioners.apply_green_symbol(disc, green, Kx, MKx)
     np.testing.assert_allclose(MKx.s, x.s, rtol=1e-10, atol=1e-12)
 
 
 def test_jacobi_diagonal_from_custom_operator_matches_material_data():
-    """get_preconditioner_Jacobi_mugrid(operator=K) gives the same diag(K)^-1/2
+    """jacobi_inverse_sqrt(operator=K) gives the same diag(K)^-1/2
     as the material-data path when K is the same system matrix."""
     disc = _make_discretization('elasticity', nb_pixels=(6, 4), element_type='bilinear_rectangle')
     material = disc.get_material_data_size_field_mugrid(name='C_jacobi_operator')
@@ -95,14 +94,13 @@ def test_jacobi_diagonal_from_custom_operator_matches_material_data():
     scale = 1.0 + np.random.default_rng(2).random(material.s.shape[4:])  # heterogeneous
     material.s[...] = C[..., np.newaxis, np.newaxis, np.newaxis] * scale
 
-    from_material = np.copy(disc.get_preconditioner_Jacobi_mugrid(
-        material_data_field_ijklqxyz=material, formulation='small_strain').s)
+    from_material = np.copy(preconditioners.jacobi_inverse_sqrt(disc, material=material, formulation='small_strain').s)
 
     def operator(input_field_inxyz, output_field_inxyz):
         disc.apply_system_matrix_mugrid(material_data_field=material, input_field_inxyz=input_field_inxyz,
                                         output_field_inxyz=output_field_inxyz, formulation='small_strain')
 
-    from_operator = disc.get_preconditioner_Jacobi_mugrid(operator=operator).s
+    from_operator = preconditioners.jacobi_inverse_sqrt(disc, operator=operator).s
     np.testing.assert_allclose(from_operator, from_material, rtol=1e-12)
 
 
@@ -119,7 +117,7 @@ def test_integrate_field_sums_all_spatial_axes_in_3d():
     rng = np.random.default_rng(1)
     field = rng.random((3, 3, 2, 4, 5, 6))  # [i, j, q, x, y, z]
     weights = np.array([0.25, 0.75])
-    result = domain.integrate_field(field, weights)
+    result = discretization.integrate_field(field, weights)
     assert result.shape == (3, 3)
     np.testing.assert_allclose(result, np.einsum('ijqxyz,q->ij', field, weights))
 
@@ -288,7 +286,7 @@ def test_jacobi_diagonal_covers_all_nodes_of_q2(problem_type):
     material_field = disc.get_material_data_size_field_mugrid(name='q2_jacobi_material')
     material_field.s[...] = np.broadcast_to(material[(...,) + (np.newaxis,) * 3], material_field.s.shape)
     material_field.s[..., 1, 2] *= 5.0      # heterogeneous
-    jacobi = disc.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=material_field)
+    jacobi = preconditioners.jacobi_inverse_sqrt(disc, material=material_field)
 
     unit = disc.get_unknown_size_field(name='q2_jacobi_unit')
     response = disc.get_unknown_size_field(name='q2_jacobi_response')

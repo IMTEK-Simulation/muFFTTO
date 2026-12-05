@@ -54,7 +54,6 @@ import numpy as np
 import scipy as sc
 import time
 
-from muFFTTO import domain
 from muFFTTO import solvers
 
 from mpi4py import MPI
@@ -119,7 +118,7 @@ def adjoint_potential(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization providing the gradient operator, quadrature weights,
         field collection and MPI reduction.
     flux_field_ijqxyz : muGrid.Field
@@ -200,7 +199,7 @@ def sensitivity_flux_and_adjoint(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic cell (conductivity problem).
     base_material_data_ijkl : numpy.ndarray
         Conductivity tensor of the solid (base) phase, shape ``(d, d)``.
@@ -442,7 +441,7 @@ def partial_derivative_of_objective_function_flux_equivalence_wrt_phase_field(di
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic cell.
     base_material_data_ij : numpy.ndarray
         Conductivity tensor of the base phase, shape ``(d, d)``.
@@ -550,7 +549,7 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic cell.
     base_material_data_ijkl : numpy.ndarray
         Conductivity tensor of the base phase, shape ``(d, d)``.
@@ -623,8 +622,8 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field(discretization,
     # discretization.apply_quadrature_weights_on_gradient_field_mugrid(strain_ijqxyz)
 
     # gradient of adjoint_field
-    adjoint_field_gradient_ijqxyz = discretization.get_gradient_of_scalar_field(
-        name='adjoint_field_gradient_ijqxyz__pdapwpf')
+    adjoint_field_gradient_ijqxyz = discretization.get_custom_size_quad_field(
+        name='adjoint_field_gradient_ijqxyz__pdapwpf', shape=(1, discretization.domain_dimension))
     discretization.apply_gradient_operator_mugrid(u_inxyz=adjoint_field_inxyz,
                                                   grad_u_ijqxyz=adjoint_field_gradient_ijqxyz)
 

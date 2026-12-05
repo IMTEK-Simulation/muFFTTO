@@ -9,6 +9,7 @@ import pytest
 from muFFTTO import domain
 from muFFTTO import solvers
 from muFFTTO import material_models
+from muFFTTO import preconditioners
 
 # Define which elements work in which dimensions # look at element_types in discretization_fixture
 element_types_list = ['linear_triangles', 'linear_triangles_tilled',
@@ -128,9 +129,7 @@ def preconditioner_fixture(discretization_fixture, material_data_field_fixture):
     discretization = discretization_fixture
     material_data_field, ref_material_data = material_data_field_fixture
 
-    preconditioner = discretization.get_preconditioner_Green_mugrid(
-        reference_material_data_ijkl=ref_material_data
-    )
+    preconditioner = preconditioners.green_symbol(discretization, ref_material_data)
     return preconditioner, discretization, material_data_field, ref_material_data
 
 
@@ -298,16 +297,11 @@ def test_green_preconditioner_is_inverse_of_homogeneous_problem(
 
     # Define preconditioner application
     def M_fun(x, Px):
-        discretization.apply_preconditioner_mugrid(
-            preconditioner_Fourier_fnfnqks=preconditioner,
-            input_nodal_field_fnxyz=x,
-            output_nodal_field_fnxyz=Px
-        )
+        preconditioners.apply_green_symbol(discretization, preconditioner, x, Px)
 
     # Apply system matrix: f_0 = K @ x_0
     f_0 = discretization.get_unknown_size_field(name='f_0')
     K_fun(x_0, f_0)
-    #K=discretization.get_system_matrix_mugrid( material_data_field=material_data_field)
     # Apply preconditioner: x_1 = M @ f_0 (should recover x_0)
     x_1 = discretization.get_unknown_size_field(name='x_1')
     M_fun(f_0, x_1)
@@ -339,7 +333,7 @@ def test_green_preconditioner_symmetric_for_physical_scale(element_type, nb_pixe
     lam, mu = material_models.get_lame_parameters(E=young, poisson=0.2)
     I = np.eye(dim)
     C = lam * np.einsum('ij,kl->ijkl', I, I) + mu * (np.einsum('ik,jl->ijkl', I, I) + np.einsum('il,jk->ijkl', I, I))
-    green = disc.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C, name='green_scale_test')
+    green = preconditioners.green_symbol(disc, C, name='green_scale_test')
     x, y, Gx, Gy, Kx, GKx = (disc.get_unknown_size_field(name=f'scale_test_{k}') for k in
                              ('x', 'y', 'Gx', 'Gy', 'Kx', 'GKx'))
     rng = np.random.default_rng(0)
@@ -348,8 +342,7 @@ def test_green_preconditioner_symmetric_for_physical_scale(element_type, nb_pixe
 
     def G(a, b):
         disc.fft.communicate_ghosts(a)
-        disc.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=green, input_nodal_field_fnxyz=a,
-                                         output_nodal_field_fnxyz=b)
+        preconditioners.apply_green_symbol(disc, green, a, b)
 
     G(x, Gx)
     G(y, Gy)

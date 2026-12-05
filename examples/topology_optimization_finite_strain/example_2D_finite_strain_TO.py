@@ -194,10 +194,10 @@ dlog_s_field = discretization.get_quad_field_scalar(name='dlog_s')        # s'(r
 material = material_models.NeoHookean(discretization=discretization, lam_1qxyz=lam_field, mu_1qxyz=mu_field)
 
 macro_gradient_field = discretization.get_gradient_size_field(name='macro_gradient')    # H_l at all quad points
-F_field = discretization.get_displacement_gradient_sized_field(name='F')
-P_field = discretization.get_displacement_gradient_sized_field(name='P')
+F_field = discretization.get_gradient_size_field(name='F')
+P_field = discretization.get_gradient_size_field(name='P')
 A_field = discretization.get_material_data_size_field_mugrid(name='A')                 # tangent dP/dF
-work_quad = discretization.get_displacement_gradient_sized_field(name='work_quad')
+work_quad = discretization.get_gradient_size_field(name='work_quad')
 scalar_quad = discretization.get_quad_field_scalar(name='scalar_quad')
 scalar_nodal = discretization.get_scalar_field(name='scalar_nodal')
 
@@ -247,8 +247,8 @@ def update_tangent(scaling=True):
     global jacobi_diagonal
     material.get_algorithmic_tangent(F_field, A_field)
     if scaling and preconditioner_type == 'Green_Jacobi':
-        jacobi_diagonal = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=A_field,
-                                                                         formulation='finite_strain')
+        jacobi_diagonal = preconditioners.jacobi_inverse_sqrt(discretization, material=A_field,
+                                                              formulation='finite_strain')
 
 
 def solve_cg(rhs, x, rtol):

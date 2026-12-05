@@ -28,8 +28,8 @@ class TestGradientOperatorBasics:
                                                    element_type=element_type)
 
             nodal_coords = discretization.get_nodal_points_coordinates()
-            temperature = discretization.get_temperature_sized_field(name='temperature')
-            temperature_gradient = discretization.get_temperature_gradient_size_field(
+            temperature = discretization.get_unknown_size_field(name='temperature')
+            temperature_gradient = discretization.get_gradient_size_field(
                 name='gradient_of_temp')
 
             # Set a random periodic field
@@ -60,11 +60,11 @@ class TestGradientOperatorBasics:
             quad_coords = discretization.get_quad_points_coordinates()
 
             # u(x, y) = 4*x + 3*y
-            u = discretization.get_temperature_sized_field(name='u')
+            u = discretization.get_unknown_size_field(name='u')
             u.s[0, 0, :, :] = 4 * nodal_coords.s[0, 0, :, :] + 3 * nodal_coords.s[1, 0, :, :]
 
-            grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
-            grad_u_analytical = discretization.get_temperature_gradient_size_field(
+            grad_u = discretization.get_gradient_size_field(name='grad_u')
+            grad_u_analytical = discretization.get_gradient_size_field(
                 name='grad_u_analytical')
 
             # Analytical gradient for u = 3*y: ∂u/∂x = 0, ∂u/∂y = 3
@@ -100,11 +100,11 @@ class TestGradientOperatorBasics:
         # u(x, y) = x*y
         x = nodal_coords.s[0, 0, :, :]
         y = nodal_coords.s[1, 0, :, :]
-        u = discretization.get_temperature_sized_field(name='u')
+        u = discretization.get_unknown_size_field(name='u')
         u.s[0, 0, :, :] = x * y
 
-        grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
-        grad_u_analytical = discretization.get_temperature_gradient_size_field(
+        grad_u = discretization.get_gradient_size_field(name='grad_u')
+        grad_u_analytical = discretization.get_gradient_size_field(
             name='grad_u_analytical')
 
         # Analytical gradient: ∂u/∂x = y, ∂u/∂y = x
@@ -141,11 +141,11 @@ class TestGradientOperatorBasics:
         # u(x, y) = x*y
         x = nodal_coords.s[0,...]
         y = nodal_coords.s[1, ...]
-        u = discretization.get_temperature_sized_field(name='u')
+        u = discretization.get_unknown_size_field(name='u')
         u.s[0,...] = x  * y
 
-        grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
-        grad_u_analytical = discretization.get_temperature_gradient_size_field(
+        grad_u = discretization.get_gradient_size_field(name='grad_u')
+        grad_u_analytical = discretization.get_gradient_size_field(
             name='grad_u_analytical')
 
         # Analytical gradient: ∂u/∂x = y, ∂u/∂y = x
@@ -181,11 +181,11 @@ class TestGradientOperatorBasics:
         quad_coords = discretization.get_quad_points_coordinates()
 
         # u(x, y) = 4*x + 3*y
-        u = discretization.get_temperature_sized_field(name='u')
+        u = discretization.get_unknown_size_field(name='u')
         u.s[0, 0, :, :] = 4 * nodal_coords.s[0, 0, :, :] + 3 * nodal_coords.s[1, 0, :, :]
 
-        grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
-        grad_u_analytical = discretization.get_temperature_gradient_size_field(
+        grad_u = discretization.get_gradient_size_field(name='grad_u')
+        grad_u_analytical = discretization.get_gradient_size_field(
             name='grad_u_analytical')
 
         # Analytical gradient: ∂u/∂x = 4, ∂u/∂y = 3
@@ -241,15 +241,15 @@ class TestGradientTranspose:
             nodal_coords = discretization.get_nodal_points_coordinates()
 
             # Create a nodal field
-            u = discretization.get_temperature_sized_field(name='u')
+            u = discretization.get_unknown_size_field(name='u')
             u.s[0, 0, :, :] = 3 * nodal_coords.s[0, :, :] + 4 * nodal_coords.s[1, :, :]
 
             # Compute gradient
-            grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
+            grad_u = discretization.get_gradient_size_field(name='grad_u')
             discretization.apply_gradient_operator_mugrid(u, grad_u)
 
             # Apply transposed (divergence without weights)
-            div_grad_u = discretization.get_temperature_sized_field(name='div_grad_u')
+            div_grad_u = discretization.get_unknown_size_field(name='div_grad_u')
             discretization.apply_gradient_transposed_operator_mugrid(
                 gradient_field_ijqxyz=grad_u,
                 div_u_fnxyz=div_grad_u,
@@ -277,16 +277,16 @@ class TestGradientTranspose:
             nodal_coords = discretization.get_nodal_points_coordinates()
 
             # Create displacement field
-            u = discretization.get_displacement_sized_field(name='u')
+            u = discretization.get_unknown_size_field(name='u')
             for direction in range(domain_size.__len__()):
                 u.s[direction, 0, :, :] = 4 * nodal_coords.s[0, :, :] + 3 * nodal_coords.s[1, :, :]
 
             # Compute gradient
-            grad_u = discretization.get_displacement_gradient_sized_field(name='grad_u')
+            grad_u = discretization.get_gradient_size_field(name='grad_u')
             discretization.apply_gradient_operator_mugrid(u, grad_u)
 
             # Apply transposed
-            div_grad_u = discretization.get_displacement_sized_field(name='div_grad_u')
+            div_grad_u = discretization.get_unknown_size_field(name='div_grad_u')
             discretization.apply_gradient_transposed_operator_mugrid(
                 gradient_field_ijqxyz=grad_u,
                 div_u_fnxyz=div_grad_u,
@@ -319,13 +319,13 @@ class TestGradientWith3D:
         quad_coords = discretization.get_quad_points_coordinates()
 
         # u(x, y, z) = 4*x + 3*y + 5*z
-        u = discretization.get_temperature_sized_field(name='u')
+        u = discretization.get_unknown_size_field(name='u')
         u.s[0, 0, :, :, :] = (4 * nodal_coords.s[0, 0, :, :, :] +
                               3 * nodal_coords.s[1, 0, :, :, :] +
                               5 * nodal_coords.s[2, 0, :, :, :])
 
-        grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
-        grad_u_analytical = discretization.get_temperature_gradient_size_field(
+        grad_u = discretization.get_gradient_size_field(name='grad_u')
+        grad_u_analytical = discretization.get_gradient_size_field(
             name='grad_u_analytical')
 
         # Analytical gradient
@@ -357,10 +357,10 @@ class TestGradientWith3D:
                                                element_type='trilinear_hexahedron')
 
         nodal_coords = discretization.get_nodal_points_coordinates()
-        u = discretization.get_temperature_sized_field(name='u')
+        u = discretization.get_unknown_size_field(name='u')
         u.s[0, 0, :, :, :] = np.sin(2 * np.pi * nodal_coords.s[0, 0, :, :, :])
 
-        grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
+        grad_u = discretization.get_gradient_size_field(name='grad_u')
         discretization.apply_gradient_operator_mugrid(u, grad_u)
 
         mean = np.mean(grad_u.s)
@@ -389,14 +389,14 @@ class TestGradientElasticity:
             nodal_coords = discretization.get_nodal_points_coordinates()
             quad_coords = discretization.get_quad_points_coordinates()
 
-            u = discretization.get_displacement_sized_field(name='u')
+            u = discretization.get_unknown_size_field(name='u')
             # u_x = 4*x + 3*y, u_y = 2*x + 5*y
             for direction in range(2):
                 coeff = [4, 3] if direction == 0 else [2, 5]
                 u.s[direction, 0, :, :] = (coeff[0] * nodal_coords.s[0, :, :] +
                                             coeff[1] * nodal_coords.s[1, :, :])
 
-            grad_u = discretization.get_displacement_gradient_sized_field(name='grad_u')
+            grad_u = discretization.get_gradient_size_field(name='grad_u')
             discretization.apply_gradient_operator_mugrid(u, grad_u)
 
             # Verify gradient values
@@ -430,12 +430,12 @@ class TestGradientElasticity:
                                                    element_type=element_type)
 
             nodal_coords = discretization.get_nodal_points_coordinates()
-            u = discretization.get_displacement_sized_field(name='u')
+            u = discretization.get_unknown_size_field(name='u')
 
             for direction in range(2):
                 u.s[direction, 0, :, :] = np.sin(2 * np.pi * nodal_coords.s[0, :, :])
 
-            grad_u = discretization.get_displacement_gradient_sized_field(name='grad_u')
+            grad_u = discretization.get_gradient_size_field(name='grad_u')
             discretization.apply_gradient_operator_mugrid(u, grad_u)
 
             mean = np.mean(grad_u.s)
@@ -463,20 +463,20 @@ class TestGradientProperties:
         nodal_coords = discretization.get_nodal_points_coordinates()
 
         # Create random fields
-        u = discretization.get_temperature_sized_field(name='u')
+        u = discretization.get_unknown_size_field(name='u')
         u.s[0, 0, :, :] = np.random.rand(*u.s[0, 0].shape)
         u.s[0, 0, :, :] -= u.s[0, 0].mean()
 
         # Create random gradient field
-        grad_v = discretization.get_temperature_gradient_size_field(name='grad_v')
+        grad_v = discretization.get_gradient_size_field(name='grad_v')
         grad_v.s[...] = np.random.rand(*grad_v.s.shape)
 
         # Compute grad(u)
-        grad_u = discretization.get_temperature_gradient_size_field(name='grad_u')
+        grad_u = discretization.get_gradient_size_field(name='grad_u')
         discretization.apply_gradient_operator_mugrid(u, grad_u)
 
         # Compute div(grad_v)
-        div_grad_v = discretization.get_temperature_sized_field(name='div_grad_v')
+        div_grad_v = discretization.get_unknown_size_field(name='div_grad_v')
         discretization.apply_gradient_transposed_operator_mugrid(
             gradient_field_ijqxyz=grad_v,
             div_u_fnxyz=div_grad_v,
@@ -512,7 +512,7 @@ class TestGradientWeightedSum:
                                                    element_type=element_type)
 
             # Create a constant field at nodes
-            u = discretization.get_temperature_sized_field(name='u')
+            u = discretization.get_unknown_size_field(name='u')
             u.s[0, 0, :, :] = 1.0
 
             # Get it at quad points via interpolation
@@ -520,7 +520,7 @@ class TestGradientWeightedSum:
             discretization.apply_N_operator_mugrid(nodal_field_inxyz=u, quad_field_ijqnxyz=u_at_quad)
 
             # Apply transpose with weights
-            u_back = discretization.get_temperature_sized_field(name='u_back')
+            u_back = discretization.get_unknown_size_field(name='u_back')
             discretization.apply_N_transposed_operator_mugrid(
                 quad_field_ijqxyz=u_at_quad,
                 nodal_field_inxyz=u_back,

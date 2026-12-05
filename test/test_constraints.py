@@ -7,6 +7,7 @@ from muGrid import Solvers
 from muFFTTO import constraints
 from muFFTTO import domain
 from muFFTTO import material_models
+from muFFTTO import preconditioners
 from muFFTTO.tensor_operations import to_host
 
 try:
@@ -65,13 +66,11 @@ def _elastic_operators(discretization):
         discretization.fft.communicate_ghosts(Ax)
 
     C_ref = material_models.get_elastic_tensor_from_lame(dim=2, lam=lam, mu=mu)
-    preconditioner = discretization.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_ref)
+    preconditioner = preconditioners.green_symbol(discretization, C_ref)
 
     def M_fun(x, Px):
         discretization.fft.communicate_ghosts(x)
-        discretization.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=preconditioner,
-                                                   input_nodal_field_fnxyz=x,
-                                                   output_nodal_field_fnxyz=Px)
+        preconditioners.apply_green_symbol(discretization, preconditioner, x, Px)
 
     return material, K_fun, M_fun
 

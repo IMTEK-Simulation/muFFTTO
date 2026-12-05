@@ -68,7 +68,6 @@ material_data_field_C_0.s[..., inc_mask] = mat_contrast * material_data_field_C_
 macro_gradient_field = discretization.get_gradient_size_field(name='macro_gradient_field')
 discretization.get_macro_gradient_field_mugrid(macro_gradient_ij=macro_gradient,
                                                macro_gradient_field_ijqxyz=macro_gradient_field)
-# macro_gradient_field = discretization.get_macro_gradient_field(macro_gradient)
 
 # Solve mechanical equilibrium constrain
 rhs_field = discretization.get_unknown_size_field(name='rhs_field')

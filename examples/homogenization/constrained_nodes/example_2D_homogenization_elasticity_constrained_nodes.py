@@ -84,11 +84,11 @@ material = material_models.LinearElastic(discretization=discretization,
 ix, iy = discretization.fft.icoords  # global pixel indices of the nodes of this rank
 block = xp.asarray((ix >= 4) & (ix < 5) & (iy >= 4) & (iy < 20))  # nodes x, y in 4:10
 
-constrained_dofs_field = discretization.get_displacement_sized_field(name='constrained_dofs_field')
+constrained_dofs_field = discretization.get_unknown_size_field(name='constrained_dofs_field')
 constrained_dofs_field.s[:, 0, block] = 1  # both components u_x, u_y (use [0, 0, block] for u_x only)
 
 # prescribed displacement u_D; only the values at constrained dofs are used
-prescribed_displacement = discretization.get_displacement_sized_field(name='prescribed_displacement')
+prescribed_displacement = discretization.get_unknown_size_field(name='prescribed_displacement')
 prescribed_displacement.s[:, 0, block] = 0.0
 # True : prescribed_displacement is the TOTAL displacement E.x + u_fluctuation -> nodes fixed in space
 #        (the macro gradient is cancelled there; no longer a pure homogenization problem)

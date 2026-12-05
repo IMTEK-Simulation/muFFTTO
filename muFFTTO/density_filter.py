@@ -184,7 +184,7 @@ class HelmholtzFilter:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization with one node per pixel (the design lives on the nodes).
     radius : float
         Filter radius ``R`` (length units of the cell); ``r = R / (2 sqrt 3)``. ``radius = 0`` is the identity.
@@ -254,7 +254,7 @@ class HelmholtzFilter:
         r_squared = helmholtz_filter_radius_to_length(self.radius) ** 2
         pixel_volume = float(np.prod(disc.pixel_size))
         nodal = disc.get_scalar_field(name=self.name + '_nodal')
-        gradient = disc.get_gradient_of_scalar_field(name=self.name + '_gradient')
+        gradient = disc.get_custom_size_quad_field(name=self.name + '_gradient', shape=(1, disc.domain_dimension))
         laplacian = disc.get_scalar_field(name=self.name + '_laplacian')
 
         def operator(x):                                      # (M + r^2 K) x
@@ -295,7 +295,7 @@ class FilterAndProjection:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization with one node per pixel.
     radius : float
         Filter radius ``R`` (length units); see :class:`HelmholtzFilter`. 0 switches the filter off.
@@ -352,7 +352,7 @@ class RobustFilterAndProjection:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization with one node per pixel.
     radius : float
         Filter radius ``R`` (length units); see :class:`HelmholtzFilter`.

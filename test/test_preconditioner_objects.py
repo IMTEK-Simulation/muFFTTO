@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from muFFTTO import domain, material_models, preconditioners, solvers
+from muFFTTO import domain, material_data, material_models, preconditioners, solvers, sparse_assembly
 
 
 def make(element, problem, nb_pixels):
@@ -32,7 +32,7 @@ def scaled_two_phase(d, C_ref, contrast=1e-3, name='scale'):
     scale.s[...] = 1.0
     box = tuple(slice(n // 4, 3 * n // 4) for n in d.nb_of_pixels)
     scale.s[(0, 0, slice(None)) + box] = contrast
-    return scale, domain.ScaledMaterial([(scale, C_ref)])
+    return scale, material_data.ScaledMaterial([(scale, C_ref)])
 
 
 CASES = [('linear_triangles', 'elasticity', (12, 10)), ('linear_triangles', 'conductivity', (12, 10)),
@@ -45,13 +45,11 @@ def test_green_equals_muffto_symbol(element, problem, nb_pixels):
     C_ref, formulation = reference(d, problem)
     green = preconditioners.Green(d, C_ref, formulation=formulation)
     assert green._mugrid is not None                     # one node per pixel: muGrid's preconditioner
-    symbol = d.get_preconditioner_Green_mugrid(reference_material_data_ijkl=C_ref, formulation=formulation,
-                                               name='symbol')
+    symbol = preconditioners.green_symbol(d, C_ref, formulation=formulation, name='symbol')
     r = random_field(d, 'r', 0)
     z, z_ref = d.get_unknown_size_field(name='z'), d.get_unknown_size_field(name='z_ref')
     green(r, z)
-    d.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=symbol, input_nodal_field_fnxyz=r,
-                                  output_nodal_field_fnxyz=z_ref)
+    preconditioners.apply_green_symbol(d, symbol, r, z_ref)
     np.testing.assert_allclose(z.s, z_ref.s, atol=1e-13 * np.abs(z_ref.s).max())
 
 
@@ -73,7 +71,7 @@ def test_jacobi_divides_by_the_diagonal():
     C_ref, formulation = reference(d, 'elasticity')
     _, material = scaled_two_phase(d, C_ref)
     jacobi = preconditioners.Jacobi(d, material, formulation=formulation)
-    K = d.get_system_matrix_mugrid(material, formulation=formulation)
+    K = sparse_assembly.dense_system_matrix(d, material, formulation=formulation)
     r = random_field(d, 'r', 2)
     z = d.get_unknown_size_field(name='z')
     jacobi(r, z)
@@ -87,7 +85,7 @@ def test_green_jacobi_is_scaled_green():
     I_ref = 2.0 * preconditioners.isotropic_identity(2)
     gj = preconditioners.GreenJacobi(d, I_ref, material, formulation=formulation)
     green = preconditioners.Green(d, I_ref, formulation=formulation, name='plain-green')
-    diagonal = np.diag(d.get_system_matrix_mugrid(material, formulation=formulation)).reshape(
+    diagonal = np.diag(sparse_assembly.dense_system_matrix(d, material, formulation=formulation)).reshape(
         d.get_unknown_size_field(name='probe').s.shape)
     r = random_field(d, 'r', 3)
     z, scaled, inner = (d.get_unknown_size_field(name=n) for n in ('z', 'scaled', 'inner'))
@@ -131,7 +129,7 @@ def test_dual_is_G_Kdual_G_and_solves_like_green():
     z, t1, t2 = (d.get_unknown_size_field(name=n) for n in ('z', 't1', 't2'))
     dual(r, z)
     green(r, t1)
-    d.apply_system_matrix_mugrid(material_data_field=domain.ScaledMaterial([(1.0 / scale.s[0, 0], C_ref)]),
+    d.apply_system_matrix_mugrid(material_data_field=material_data.ScaledMaterial([(1.0 / scale.s[0, 0], C_ref)]),
                                  input_field_inxyz=t1, output_field_inxyz=t2, formulation=formulation)
     green(t2, t1)
     np.testing.assert_allclose(z.s, t1.s, atol=1e-12 * np.abs(z.s).max())

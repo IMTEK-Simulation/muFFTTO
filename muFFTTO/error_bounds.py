@@ -30,6 +30,7 @@ This module provides
 """
 import numpy as np
 
+from muFFTTO import preconditioners
 from muFFTTO.solvers import EnergyErrorEstimate
 
 
@@ -67,7 +68,7 @@ class TwoSidedBounds2D:
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         2D scalar discretization with linear triangles.
     material_data : muGrid field
         Conductivity per quadrature point, ``.s`` of shape (2, 2, q, x, y) (as for apply_system_matrix_mugrid).
@@ -92,10 +93,9 @@ class TwoSidedBounds2D:
         self.weights = discretization.quadrature_weights
         if discretization.grid.is_adapted:                                          # the physical weights w_q J
             self.weights = np.asarray(self.weights)[:, np.newaxis, np.newaxis] * np.asarray(discretization.grid.J.s)
-        # a private copy: get_preconditioner_Green_mugrid returns one shared field for every call, so a later
+        # a private copy: green_symbol returns one shared field for every call, so a later
         # preconditioner would overwrite this one
-        self.green_identity = _ArrayField(np.array(discretization.get_preconditioner_Green_mugrid(
-            reference_material_data_ijkl=np.eye(2)).s, copy=True))
+        self.green_identity = _ArrayField(np.array(preconditioners.green_symbol(discretization, np.eye(2)).s, copy=True))
         self.gradient = discretization.get_gradient_size_field(name='two_sided_bounds_gradient')
         self.rotated_flux = discretization.get_gradient_size_field(name='two_sided_bounds_rotated_flux')
         self.stream_gradient = discretization.get_gradient_size_field(name='two_sided_bounds_stream_gradient')
@@ -146,8 +146,7 @@ class TwoSidedBounds2D:
 
         def green(x, Gx):
             d.fft.communicate_ghosts(x)
-            d.apply_preconditioner_mugrid(preconditioner_Fourier_fnfnqks=self.green_identity,
-                                          input_nodal_field_fnxyz=x, output_nodal_field_fnxyz=Gx)
+            preconditioners.apply_green_symbol(d, self.green_identity, x, Gx)
 
         if not d.grid.is_adapted:
             green(self.rhs, self.stream_function)
@@ -184,7 +183,7 @@ class TwoSidedBounds2D:
 
 
 class _ArrayField:
-    """Minimal stand-in for a muGrid field: apply_preconditioner_mugrid only reads ``.s``."""
+    """Minimal stand-in for a muGrid field: apply_green_symbol only reads ``.s``."""
 
     def __init__(self, array):
         self.s = array

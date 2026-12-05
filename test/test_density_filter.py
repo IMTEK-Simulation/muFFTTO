@@ -445,7 +445,7 @@ def test_filter_on_mapped_grid(nb_pixels, domain_size, element_type):
     assert np.sum(m) == pytest.approx(np.prod(domain_size), rel=1e-13)
     # the equation, with the operators of the physical grid
     nodal = discretization.get_scalar_field(name='nodal')
-    gradient = discretization.get_gradient_of_scalar_field(name='gradient')
+    gradient = discretization.get_custom_size_quad_field(name='gradient', shape=(1, discretization.domain_dimension))
     laplacian = discretization.get_scalar_field(name='laplacian')
     nodal.s[...] = rho_tilde
     discretization.apply_gradient_operator_mugrid(nodal, gradient)

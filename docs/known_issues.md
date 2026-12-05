@@ -3,7 +3,8 @@
 These issues were noticed while documenting the library in October 2026,
 mostly by reading the code. The first section lists what has been fixed since;
 each fix has a test in `test/test_regressions.py`. Line numbers are left out
-because they change; search for the function name instead. Issues that belong
+because they change; search for the function name instead (until December 2026
+the `Discretization` was in `domain.py`; it is in `discretization.py` now). Issues that belong
 to a single example are listed at the end of that example's walkthrough page in
 [`examples/`](examples/).
 
@@ -37,7 +38,7 @@ to a single example are listed at the end of that example's walkthrough page in
 | `domain.py` `Discretization.get_quad_points_coordinates` | It built the coordinates of the global grid, so the shapes did not match the local field under MPI. It now takes the local pixels of every rank (2026-12-03, test in `test/test_grids.py`). |
 | `domain.py` `get_preconditioner_Green_mugrid` | The zero-frequency block was located with the real-space `fft.icoords`: it assumed that the rank that owns the pixel at the origin also holds $k=0$, at the first place of its Fourier subdomain. It now finds $k=0$ from `fft.ifftfreq` (`Discretization._zero_frequency_index`). With muGrid's decompositions (2 and 4 ranks, 2D and 3D) both coincide, so no result changes (2026-12-03; 4 ranks in `test/test_boundaries.py`). |
 | `domain.py` `Discretization.__init__` | The element was built twice, the second time after its attributes had been reset, which doubled the setup time of a discretization (e.g. 1.3 s instead of 0.7 s for Q2) and the zero-Laplacian warning. It is built once (2026-12-03). |
-| `discretization_library.py` | JAX, which only differentiates the shape functions of the reference element, started on the GPU of the machine if there was one, and took most of its memory at the first element setup: the CuPy fields could run out of memory, or JAX failed when the memory was in use. JAX now runs on the CPU unless `JAX_PLATFORMS` is set (2026-12-03). |
+| `elements.py` | JAX, which only differentiates the shape functions of the reference element, started on the GPU of the machine if there was one, and took most of its memory at the first element setup: the CuPy fields could run out of memory, or JAX failed when the memory was in use. JAX now runs on the CPU unless `JAX_PLATFORMS` is set (2026-12-03). |
 | `domain.py` | The warnings "... is not tested for multiple nodal points per pixel" (gradient, Hessian, `apply_N_transposed_operator_mugrid`) were stale: these operators are tested with biquadratic elements (`test_grids`, `test_gradients`, `test_boundaries`, `test_sparse_assembly`). Removed. The operator setup caught every exception (bare `except`) and reported a missing Laplacian as `interpolation_op`; it catches the missing stencil only and names it (2026-12-03). |
 | `grids.AdaptedGrid.set_grid_deformation` (biquadratic elements) | It took the vertices only; the further nodes lay on the bilinear map of the pixel (subparametric), so a curved surface was a polygon with a kink at every vertex: in the third-medium Hertz contact (Q2, Dirichlet loading) the peak pressure was 11 % (n = 32) and 5 % (n = 64) above Hertz. It also takes the positions of all nodes (`regular_node_coordinates()` layout): isoparametric, 2 % and 1 %, the same as the study's own map (2026-12-03, `test/test_grids.py`). |
 | `material_models.get_lame_parameters_from_bulk_and_shear(dim=2)` | It used λ = K - G (K the in-plane bulk modulus), `get_elastic_material_tensor` λ = K - 2/3 μ (K the 3D bulk modulus, plane strain), and `example_2D_homogenization_elasticity.py` combined the 3D K of `get_bulk_and_shear_modulus` with the first: a wrong material. Both use the 3D bulk modulus now (2026-12-03, `test/test_regressions.py`). |
@@ -54,10 +55,10 @@ to a single example are listed at the end of that example's walkthrough page in
 
 ## Open: questionable geometry and semantics
 
-- `domain.py`: the default `communicator=` argument is evaluated at import time.
+- `discretization.py`: the default `communicator=` argument is evaluated at import time.
 - The raw stencils `disc.gradient_op`, `disc.laplacian` and `disc.hessian_op` act on the regular grid, also when
   the grid is adapted; the `apply_*` methods of `Discretization` are grid-aware. The NetCDF variant of the
   third-medium contact example (`Example_2d_third_medium_contact_tr_minimal_net_cdf.py`) calls
   `discretization.laplacian` directly; on an adapted grid it would need `apply_laplacian_operator_mugrid`.
-- `domain.py`: the 3D node offsets in `__init__` look inconsistent (node 7 gets the z half-pixel twice).
-- `discretization_library.trilinear_hex_1Q`: Q1 elements with one-point integration have hourglass modes. This may be intentional.
+- `discretization.py`: the 3D node offsets in `__init__` look inconsistent (node 7 gets the z half-pixel twice).
+- `elements.Element.trilinear_hex_1Q`: Q1 elements with one-point integration have hourglass modes. This may be intentional.

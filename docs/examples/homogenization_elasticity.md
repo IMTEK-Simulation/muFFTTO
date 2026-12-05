@@ -136,7 +136,7 @@ lam_11qxyz.s[..., matrix_mask] = mat_contrast_2 * lam                           
 material = material_models.LinearElastic(discretization=discretization,
                                          lam_1qxyz=lam_11qxyz, mu_1qxyz=mu_11qxyz, ...)   # :67
 material_data_field_C_0 = discretization.get_material_data_size_field_mugrid(name='elastic_tensor')  # :71
-strain_ijqxyz = discretization.get_strain_sized_field(name='macro_gradient_field')           # :74
+strain_ijqxyz = discretization.get_gradient_size_field(name='macro_gradient_field')           # :74
 material.get_algorithmic_tangent(strain_ijqxyz, material_data_field_C_0)                   # :76
 ```
 

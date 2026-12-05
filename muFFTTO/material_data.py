@@ -1,10 +1,9 @@
 """
 Material data that is a sum of scalar fields times constant tensors, ``C(x) = sum_k s_k(x) C_k``.
 
-:class:`ScaledMaterial` is accepted by :class:`muFFTTO.domain.Discretization` wherever material data is applied; it
-lives in its own module (no muFFTTO imports apart from :mod:`tensor_operations`) so that both
-:mod:`muFFTTO.domain` and :mod:`muFFTTO.material_models` can import it without an import cycle. It is still
-available as ``muFFTTO.domain.ScaledMaterial``.
+:class:`ScaledMaterial` is accepted by :class:`muFFTTO.discretization.Discretization` wherever material data is
+applied; it lives in its own module (no muFFTTO imports apart from :mod:`tensor_operations`) so that both
+:mod:`muFFTTO.discretization` and :mod:`muFFTTO.material_models` can import it without an import cycle.
 """
 import numpy as np
 from muGrid import Field

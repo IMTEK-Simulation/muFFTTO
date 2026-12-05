@@ -107,7 +107,7 @@ green_ref = preconditioners.Green(discretization, C_ref, name='green_reference')
 two_mu_identity = 2 * G_0 * np.einsum('ik,jl->ijkl', np.eye(dim), np.eye(dim))
 green_2muI = preconditioners.Green(discretization, two_mu_identity, name='green_2muI')
 # Jacobi: D^-1/2 with D the diagonal of the system matrix
-jacobi = discretization.get_preconditioner_Jacobi_mugrid(material_data_field_ijklqxyz=material_data_field_C)
+jacobi = preconditioners.jacobi_inverse_sqrt(discretization, material=material_data_field_C)
 temp_1 = discretization.get_unknown_size_field(name='preconditioner_temp_1')
 temp_2 = discretization.get_unknown_size_field(name='preconditioner_temp_2')
 

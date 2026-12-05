@@ -80,7 +80,7 @@ import numpy as np
 import scipy as sc
 import time
 
-from muFFTTO import domain
+from muFFTTO import tensor_operations
 from muFFTTO.material_data import ScaledMaterial
 from muFFTTO.tensor_operations import quad_point_blocks
 from muFFTTO import solvers
@@ -118,7 +118,7 @@ def objective_function_small_strain(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     actual_stress_ij : ndarray, shape [d, d]
         Homogenized (volume-averaged) stress ``Sigma_h`` of the current design.
@@ -202,7 +202,7 @@ def objective_function_phase_field(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     phase_field_1nxyz : muGrid Field, shape [1, n, x, y(, z)]
         Nodal phase field ``rho``. Ghost layers are updated (MPI) as a side effect.
@@ -278,7 +278,7 @@ def objective_function_phase_field_3D(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     phase_field_1nxyz : muGrid Field, shape [1, n, x, y, z]
         Nodal phase field ``rho``. Ghost layers are updated (MPI) as a side effect.
@@ -377,7 +377,7 @@ def compute_elastic_energy_equivalence_potential(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Unused, kept for a uniform interface.
     actual_stress_ij : ndarray, shape [d, d]
         Homogenized stress ``Sigma_h``.
@@ -430,7 +430,7 @@ def compute_double_well_potential_analytical(discretization, phase_field_1nxyz):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         2D discretization with ``linear_triangles`` or ``linear_triangles_tilled``.
     phase_field_1nxyz : muGrid Field, shape [1, 1, x, y]
         Nodal phase field (one node per pixel). Its ghost layers are updated
@@ -569,7 +569,7 @@ def get_nb_of_entries_global(discretization, field_s):
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Provides ``domain_dimension`` and ``nb_of_pixels_global``.
     field_s : ndarray, shape [..., x, y(, z)]
         MPI-local array (e.g. ``field.s``); the leading (component/node)
@@ -604,7 +604,7 @@ def compute_double_well_potential_nodal(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     phase_field_1nxyz : muGrid Field, shape [1, n, x, y(, z)]
         Nodal phase field.
@@ -645,7 +645,7 @@ def partial_der_of_double_well_potential_wrt_density_nodal(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     phase_field_1nxyz : muGrid Field, shape [1, n, x, y(, z)]
         Nodal phase field.
@@ -700,7 +700,7 @@ def partial_der_of_double_well_potential_wrt_density_analytical(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         2D discretization with ``linear_triangles``/``linear_triangles_tilled``.
     phase_field_1nxyz : muGrid Field, shape [1, 1, x, y]
         Nodal phase field. Ghost layers are updated (MPI) as a side effect.
@@ -829,7 +829,7 @@ def compute_gradient_of_phase_field_potential(discretization, phase_field_1nxyz)
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     phase_field_1nxyz : muGrid Field, shape [1, n, x, y(, z)]
         Nodal phase field. Ghost layers are updated (MPI) as a side effect.
@@ -844,8 +844,8 @@ def compute_gradient_of_phase_field_potential(discretization, phase_field_1nxyz)
     # Output: potential [1]
     # phase field gradient potential = int (  (grad(rho))^2 )    dx
     # (re) allocate field  for gradient
-    phase_field_gradient_ijqxyz = discretization.get_gradient_of_scalar_field(
-        name='compute_gradient_of_phase_field_potential')
+    phase_field_gradient_ijqxyz = discretization.get_custom_size_quad_field(
+        name='compute_gradient_of_phase_field_potential', shape=(1, discretization.domain_dimension))
     phase_field_gradient_ijqxyz.s.fill(0)
 
     discretization.fft.communicate_ghosts(phase_field_1nxyz)
@@ -877,7 +877,7 @@ def partial_derivative_of_gradient_of_phase_field_potential(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     phase_field_1nxyz : muGrid Field, shape [1, n, x, y(, z)]
         Nodal phase field. Ghost layers are updated (MPI) as a side effect.
@@ -897,8 +897,9 @@ def partial_derivative_of_gradient_of_phase_field_potential(discretization,
     #
     #  (D rho, D I) ==  ( D I, D rho) and thus  == I D_t D rho
     # I try to implement it in the way = 2/eta (int I D_t D rho )
-    phase_field_grad_1jqxyz = discretization.get_gradient_of_scalar_field(
-        name='temporary_partial_derivative_of_gradient_of_phase_field_potential')
+    phase_field_grad_1jqxyz = discretization.get_custom_size_quad_field(
+        name='temporary_partial_derivative_of_gradient_of_phase_field_potential',
+        shape=(1, discretization.domain_dimension))
 
     # D rho : nodal -> quadrature-point gradient [1, d, q, x, y(, z)] (physical gradient on adapted grids)
     discretization.apply_gradient_operator_mugrid(u_inxyz=phase_field_1nxyz,
@@ -910,7 +911,6 @@ def partial_derivative_of_gradient_of_phase_field_potential(discretization,
                                                              apply_weights=True)
 
     # phase_field_gradient = discretization.apply_gradient_operator(phase_field_1nxyz)
-    # phase_field_gradient = discretization.apply_quadrature_weights_on_gradient_field(phase_field_gradient)
     # Dt_D_rho = discretization.apply_gradient_transposed_operator(phase_field_gradient)
     output_1nxyz.s[...] *= 2
 
@@ -926,7 +926,7 @@ def objective_function_stress_equivalence(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Unused, kept for a uniform interface.
     actual_stress_ij : ndarray, shape [d, d]
         Homogenized stress ``Sigma_h``.
@@ -978,7 +978,7 @@ def partial_derivative_of_objective_function_stress_equivalence_wrt_phase_field_
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     material_data_field_ijkl : ndarray, shape [d, d, d, d]
         Base (solid) stiffness ``C_1`` (constant, not a field).
@@ -1047,7 +1047,7 @@ def partial_derivative_of_objective_function_stress_equivalence_wrt_phase_field_
 
     # compute strain field from to displacement and macro gradient
     # shared scratch (see Discretization.apply_system_matrix_mugrid): nothing below uses it
-    strain_ijqxyz = discretization.get_displacement_gradient_sized_field(name='grad_field_temporary')
+    strain_ijqxyz = discretization.get_gradient_size_field(name='grad_field_temporary')
     discretization.apply_gradient_operator_symmetrized_mugrid(u_inxyz=displacement_field_fnxyz,
                                                               grad_u_ijqxyz=strain_ijqxyz)
     strain_ijqxyz.s[...] += macro_gradient_field_ijqxyz.s
@@ -1092,7 +1092,7 @@ def adjoint_potential(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     stress_field_ijqxyz : muGrid Field, shape [d, d, q, x, y(, z)]
         Stress field at quadrature points (without quadrature weights).
@@ -1117,7 +1117,7 @@ def adjoint_potential(discretization,
     # apply quadrature weights
 
     # B^T W sigma (the weak divergence; on adapted grids with the physical gradient and weights)
-    force_field_inxyz = discretization.get_displacement_sized_field(
+    force_field_inxyz = discretization.get_unknown_size_field(
         name='force_field_inxyz_in_adjoint_potential_temporary')
     discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=stress_field_ijqxyz,
                                                              div_u_fnxyz=force_field_inxyz,
@@ -1153,7 +1153,7 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field_FE(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     base_material_data_ijkl : ndarray, shape [d, d, d, d]
         Base (solid) stiffness ``C_1``.
@@ -1218,7 +1218,7 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field_FE(discretization,
     # compute strain field from to displacement and macro gradient
     # -> stress_ijqxyz = dC/drho : (E + grad^s u)  ("stress derivative")
     # shared scratch (see Discretization.apply_system_matrix_mugrid); get_stress_field_mugrid writes into it directly
-    stress_ijqxyz = discretization.get_displacement_gradient_sized_field(name='grad_field_temporary')
+    stress_ijqxyz = discretization.get_gradient_size_field(name='grad_field_temporary')
 
     discretization.get_stress_field_mugrid(
         material_data_field_ijklqxyz=dmaterial_data_field_drho_ijklqxyz,
@@ -1232,7 +1232,7 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field_FE(discretization,
     # discretization.apply_quadrature_weights_on_gradient_field_mugrid(strain_ijqxyz)
 
     # gradient of adjoint_field
-    adjoint_field_gradient_ijqxyz = discretization.get_displacement_gradient_sized_field(
+    adjoint_field_gradient_ijqxyz = discretization.get_gradient_size_field(
         name='grad_field_temporary_2')        # second shared scratch, alive together with the first
     # g = B^T W sigma uses the full gradient operator, so lambda^T dg/drho
     # contracts the full gradient of lambda with dsigma/drho
@@ -1250,8 +1250,8 @@ def partial_derivative_of_adjoint_potential_wrt_phase_field_FE(discretization,
     if getattr(discretization, 'hourglass_control', None) is not None:
         hourglass_qxyz = discretization.hourglass_control.design_derivative(
             dmaterial_data_field_drho_ijklqxyz, displacement_field_fnxyz, adjoint_field_inxyz)
-        xp = domain.tensor_operations.get_array_module(hourglass_qxyz)
-        w_q = np.asarray(domain.tensor_operations.to_host(discretization.quadrature_weights)).reshape(-1, *([1] * dim))
+        xp = tensor_operations.get_array_module(hourglass_qxyz)
+        w_q = np.asarray(tensor_operations.to_host(discretization.quadrature_weights)).reshape(-1, *([1] * dim))
         weights = xp.asarray(w_q)
         if discretization.grid.is_adapted:          # N^T W below applies the physical weights w_q J
             weights = weights * discretization.grid.J.s
@@ -1307,7 +1307,7 @@ def sensitivity_stress_and_adjoint_FE_NEW(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     base_material_data_ijkl : ndarray, shape [d, d, d, d]
         Base (solid) stiffness ``C_1``.
@@ -1445,7 +1445,7 @@ def sensitivity_stress_and_adjoint_FE_NEW(discretization,
     # stress_field_ijqxyz below: free once the RHS is assembled (the adjoint CG overwrites it)
     stress_difference_ijqxyz = discretization.get_gradient_size_field(name='grad_field_temporary')
     stress_difference_ijqxyz.s[...] = 0.0
-    _xp = domain.tensor_operations.get_array_module(stress_difference_ijqxyz.s)     # CPU or GPU field
+    _xp = tensor_operations.get_array_module(stress_difference_ijqxyz.s)     # CPU or GPU field
     stress_difference_ijqxyz.s[...] += _xp.asarray(stress_difference_ij).reshape(
         stress_difference_ij.shape + (1,) * (dim + 1))
     material_data_field_rho_ijklqxyz.apply(stress_difference_ijqxyz.s, transposed=True, out=stress_difference_ijqxyz.s,
@@ -1575,7 +1575,7 @@ def sensitivity_phase_field_term_FE_NEW(discretization,
 
     Parameters
     ----------
-    discretization : muFFTTO.domain.Discretization
+    discretization : muFFTTO.discretization.Discretization
         Discretization of the periodic unit cell.
     phase_field_1nxyz : muGrid Field, shape [1, n, x, y(, z)]
         Nodal phase field. Ghost layers are updated (MPI) as a side effect.
