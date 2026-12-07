@@ -18,11 +18,11 @@ from muFFTTO import visualization_utils
 from muFFTTO import direct_solvers, solvers_nonlinear, sparse_assembly
 
 # Numerical settings ============================
-NX = 256                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
-N_inc = 40                  # number of load steps (nominal; a failed trust-region solve halves the step)
+NX = 64                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
+N_inc = 20                  # number of load steps (nominal; a failed trust-region solve halves the step)
 NEWTON_TOL = 5e-7           # only for the small-strain probe of NU_LAT / E_eff below (|r| / |r0| of its Newton solve)
 E_LOAD = 1                  # scales the total macro load below (finite strain: response is NOT linear in E_LOAD)
-plot_load_cases = True     # plot the deformed cell after every load step
+plot_load_cases = False     # plot the deformed cell after every load step
 plot_fig4 = True           # plot nominal stress vs nominal strain at the end (comparison with paper Fig. 4)
 MATERIAL = 'paper'     # 'paper' = Li & Rudykh (2019): contrast 1000, Lambda/mu 1000
                             # 'simplified' = contrast 10, Lambda/mu 100 (Martin's report: -3.5 % before buckling,
@@ -34,7 +34,7 @@ INTEGRATION = 'full'        # 'sri'  = selective reduced integration (Martin --s
 SRI_TANGENT = 'exact'       # 'exact' = consistent tangent (Martin, lines 258-263); indefinite under compression, which
                             #           the trust region handles (Steihaug CG stops at negative curvature)
                             # 'spd'   = without the initial-stress part of the lam term (same solution, other path)
-VOID        = 'hole'       # 'hole' = true hole: mu = lam = 0 and F = I inside (as Martin and the paper)
+VOID        = 'tmc'       # 'hole' = true hole: mu = lam = 0 and F = I inside (as Martin and the paper)
                             # 'soft' = stand-in mu = 1e-3 mu_m, lam = 0 (SOLVER = 'direct' needs stiffness everywhere:
                             #          with 'hole' it switches to 'soft' automatically)
                             # 'tmc'  = third-medium contact: the voids are a soft compressible neo-Hookean (TM_* below)
@@ -44,11 +44,11 @@ TM_MU         = 1e-6        # 'tmc': shear modulus of the third medium / mu_m (F
 TM_LAM_OVER_MU = 1.5        # 'tmc': lambda / mu of the third medium (1.5: nu = 0.3, Martin --tm_lam_over_mu)
 REG_ALPHA     = 1e-6        # 'tmc': regularization k_r = alpha L^2 mu_m (Frederiksen Table 3: alpha = 1e-6)
 REG_MODULUS   = 'mu'        # 'tmc': modulus in k_r = alpha L^2 (...): 'mu' = mu_m (as before); 'K' = 3D bulk modulus of
-                            #   the matrix lam + 2 mu / 3 (Frederiksen Eq. 3: k_r = alpha L^2 K, ~1000 x stronger)
+                            #   the matrix lam + 2 mu / 3 (Frederiksen Eq. 3: k_r = alpha L^2 K, ~1000 x stronger)\nabla\nabla\nabla\nabla\nabla\nabla\nabla\nabla
 LATERAL     = 'exact'       # 'exact'  = F_ll is an unknown of the energy minimization -> <P_ll> = 0 (as Martin)
                             # 'simple' = F_ll = 1 + NU_LAT eps prescribed (lateral stress up to ~1.6 % of axial)
 # Trust-region Newton: which solver for the subproblems ===============================================================
-SOLVER        = 'cg'        # 'direct' = sparse direct solver, each subproblem solved exactly (Martin, commit c41abc7):
+SOLVER        = 'direct'        # 'direct' = sparse direct solver, each subproblem solved exactly (Martin, commit c41abc7):
                             #            few iterations, prints the negative eigenvalues (buckling); serial CPU only
                             # 'cg'     = Newton-CG with the Green preconditioner (NuMPI branch feat/tr_precond):
                             #            MPI and GPU (--device gpu), for large grids. Command line: --solver cg
@@ -72,7 +72,7 @@ PRED_EPS      = 1e-6        # 'solid' predictor: weight of the solids (x mu / mu
 PRED_TOL      = 1e-4        # 'solid' predictor with 'cg': relative CG tolerance of its solve (only a start point)
 PRED_MAXITER  = 5000        # 'solid' predictor with 'cg': CG iterations at most (then the last iterate is used)
 MIN_STEP_DIV  = 64          # the run stops when a halved load step falls below (1 / N_inc) / MIN_STEP_DIV
-CELLS         = (1, 1)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
+CELLS         = (1, 2)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
 IMPERFECTION  = 1e-3         # Martin --imperfection, in pixel sizes (e.g. 1e-3); 0 = perfect cell
 # Device (as Martin --device) =========================================================================================
 DEVICE        = 'cpu'       # 'cpu' = numpy (as before) | 'gpu' = CuPy, needs muGrid built with CUDA, CuPy and a muFFTTO
@@ -80,7 +80,7 @@ DEVICE        = 'cpu'       # 'cpu' = numpy (as before) | 'gpu' = CuPy, needs mu
                             #   --device gpu
 # Load case: Li & Rudykh (2019) Fig. 4 = uniaxial COMPRESSION, lateral side free =============
 LOAD_MODE = 'fig4'                              # 'fig4' = uniaxial compression below, 'manual' = your own load_pattern
-LOAD_DIRECTION = 'X'                            # 'X' = Fig. 4(a), 'Y' = Fig. 4(b)
+LOAD_DIRECTION = 'Y'                            # 'X' = Fig. 4(a), 'Y' = Fig. 4(b)
 EPS_MAX = {'X': 0.35, 'Y': 0.030}              # final nominal strain = critical strains eps_cr (paper Sec. 3; Martin's
                                                 # docstring) = Martin's --eps_max (also sets gtol via d_eps)
 Y_MAX_MPA = {'X': 0.015, 'Y': 0.020}            # y-axis top of the Fig. 4 plot [MPa] (same in the small-strain script)
