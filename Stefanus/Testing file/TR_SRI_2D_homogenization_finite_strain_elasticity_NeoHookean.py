@@ -18,11 +18,12 @@ from muFFTTO import visualization_utils
 from muFFTTO import direct_solvers, solvers_nonlinear, sparse_assembly
 
 # Numerical settings ============================
-NX = 64                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
-N_inc = 20                  # number of load steps (nominal; a failed trust-region solve halves the step)
+NX = 32                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
+N_inc = 5                  # number of load steps (nominal; a failed trust-region solve halves the step)
 NEWTON_TOL = 5e-7           # only for the small-strain probe of NU_LAT / E_eff below (|r| / |r0| of its Newton solve)
 E_LOAD = 1                  # scales the total macro load below (finite strain: response is NOT linear in E_LOAD)
-plot_load_cases = False     # plot the deformed cell after every load step
+SAVE_PER_IT = False         # save the .npy fields of every load step (False on the laptop: OpenMPI crashes on the long OneDrive path)
+plot_load_cases = True     # plot the deformed cell after every load step
 plot_fig4 = True           # plot nominal stress vs nominal strain at the end (comparison with paper Fig. 4)
 MATERIAL = 'paper'     # 'paper' = Li & Rudykh (2019): contrast 1000, Lambda/mu 1000
                             # 'simplified' = contrast 10, Lambda/mu 100 (Martin's report: -3.5 % before buckling,
@@ -43,7 +44,7 @@ VOID        = 'tmc'       # 'hole' = true hole: mu = lam = 0 and F = I inside (a
 TM_MU         = 1e-6        # 'tmc': shear modulus of the third medium / mu_m (Frederiksen: gamma_0 = 1e-7 ... 1e-6)
 TM_LAM_OVER_MU = 1.5        # 'tmc': lambda / mu of the third medium (1.5: nu = 0.3, Martin --tm_lam_over_mu)
 REG_ALPHA     = 1e-6        # 'tmc': regularization k_r = alpha L^2 mu_m (Frederiksen Table 3: alpha = 1e-6)
-REG_MODULUS   = 'mu'        # 'tmc': modulus in k_r = alpha L^2 (...): 'mu' = mu_m (as before); 'K' = 3D bulk modulus of
+REG_MODULUS   = 'K'        # 'tmc': modulus in k_r = alpha L^2 (...): 'mu' = mu_m (as before); 'K' = 3D bulk modulus of
                             #   the matrix lam + 2 mu / 3 (Frederiksen Eq. 3: k_r = alpha L^2 K, ~1000 x stronger)\nabla\nabla\nabla\nabla\nabla\nabla\nabla\nabla
 LATERAL     = 'exact'       # 'exact'  = F_ll is an unknown of the energy minimization -> <P_ll> = 0 (as Martin)
                             # 'simple' = F_ll = 1 + NU_LAT eps prescribed (lateral stress up to ~1.6 % of axial)
@@ -72,6 +73,13 @@ PRED_EPS      = 1e-6        # 'solid' predictor: weight of the solids (x mu / mu
 PRED_TOL      = 1e-4        # 'solid' predictor with 'cg': relative CG tolerance of its solve (only a start point)
 PRED_MAXITER  = 5000        # 'solid' predictor with 'cg': CG iterations at most (then the last iterate is used)
 MIN_STEP_DIV  = 64          # the run stops when a halved load step falls below (1 / N_inc) / MIN_STEP_DIV
+GRID          = 'adapted'     # 'pixel' = regular pixel grid (as before) | 'adapted' = interface-fitted grid (Martin,
+                            #   _ml_adapted_grid.py): the nodes are moved so that element edges follow the circles (no
+                            #   stair-step corners, exact ligament widths). 'adapted': n x n elements per primitive cell
+                            #   (so Ny = 2n for the 1 x 2 cells, not 1.73 n), only with SOLVER = 'direct'. Command line: --grid
+ADAPT_MIN_CORNER_J = 0.02   # 'adapted' + Gauss-Lobatto only: smallest det F_g / h^2 at the element corners (Lobatto
+                            #   points are the corners; Gauss Q2 / Q1 keep Martin's grid exactly). Command line:
+                            #   --adapt_min_corner_j
 CELLS         = (1, 2)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
 IMPERFECTION  = 1e-3         # Martin --imperfection, in pixel sizes (e.g. 1e-3); 0 = perfect cell
 # Device (as Martin --device) =========================================================================================
@@ -81,7 +89,7 @@ DEVICE        = 'cpu'       # 'cpu' = numpy (as before) | 'gpu' = CuPy, needs mu
 # Load case: Li & Rudykh (2019) Fig. 4 = uniaxial COMPRESSION, lateral side free =============
 LOAD_MODE = 'fig4'                              # 'fig4' = uniaxial compression below, 'manual' = your own load_pattern
 LOAD_DIRECTION = 'Y'                            # 'X' = Fig. 4(a), 'Y' = Fig. 4(b)
-EPS_MAX = {'X': 0.35, 'Y': 0.030}              # final nominal strain = critical strains eps_cr (paper Sec. 3; Martin's
+EPS_MAX = {'X': 0.35, 'Y': 0.05}              # final nominal strain = critical strains eps_cr (paper Sec. 3; Martin's
                                                 # docstring) = Martin's --eps_max (also sets gtol via d_eps)
 Y_MAX_MPA = {'X': 0.015, 'Y': 0.020}            # y-axis top of the Fig. 4 plot [MPa] (same in the small-strain script)
 # Small-strain probe: nu = small-strain Poisson ratio of the cell (used by LATERAL = 'simple') and E_eff (printed).
@@ -133,8 +141,8 @@ parser.add_argument('-n',   '--nb_pixel',       default=str(NX),    help='pixels
 parser.add_argument('-inc', '--nb_increments',  default=str(N_inc), help='number of load steps (nominal)')
 parser.add_argument(
     '--save_per_it',
-    action='store_false',
-    help='by default the fields of every converged load step are saved; this flag switches it off'
+    action='store_const', const=False, default=SAVE_PER_IT,
+    help='saves the fields of every converged load step if SAVE_PER_IT = True at the top; this flag switches it off'
 )
 parser.add_argument('--eps_max', type=float, default=None,
                     help='final nominal strain in the loaded direction (None: EPS_MAX at the top)')
@@ -173,7 +181,9 @@ SETTINGS = [   # (option, variable at the top, type or list of choices, help); b
     ('--newton_tol',        'NEWTON_TOL',        float,                     'small-strain probe: Newton tolerance'),
     ('--nu_mode',           'NU_MODE',           ['auto', 'table'],         'small-strain probe: computed or from the table'),
     # geometry and load
-    ('--cells',             'CELLS',             cells_type,                "'1x1' primitive cell, '1x2' supercell"),
+    ('--grid',              'GRID',              ['pixel', 'adapted'],      "'pixel' grid or interface-fitted 'adapted' grid"),
+    ('--adapt_min_corner_j', 'ADAPT_MIN_CORNER_J', float,                   "'adapted' + Lobatto: min corner det F_g / h^2"),
+    ('--cells',           'CELLS',             cells_type,                "'1x1' primitive cell, '1x2' supercell"),
     ('--imperfection',      'IMPERFECTION',      float,                     'imperfection in pixel sizes (0 = perfect)'),
     ('--load_mode',         'LOAD_MODE',         ['fig4', 'manual'],        "'fig4' uniaxial compression or 'manual'"),
     ('--direction',         'LOAD_DIRECTION',    ['X', 'Y'],                "'X' = Fig. 4(a), 'Y' = Fig. 4(b)"),
@@ -211,6 +221,8 @@ if args.eps_max is not None:
     EPS_MAX[LOAD_DIRECTION] = args.eps_max
 if args.y_max is not None:
     Y_MAX_MPA[LOAD_DIRECTION] = args.y_max
+if GRID == 'adapted' and SOLVER != 'direct':
+    raise RuntimeError("--grid adapted: only with --solver direct (the CG path has no grid map yet)")
 if SOLVER == 'direct':
     if DEVICE == 'gpu' or MPI.COMM_WORLD.size > 1:
         raise RuntimeError("--solver direct: serial on the CPU only (no mpirun, no --device gpu); "
@@ -264,7 +276,8 @@ ligament = a - 2 * r                                            # thinnest matri
 
 cell_size        = [2 * a, np.sqrt(3) * a]
 domain_size      = [CELLS[0] * cell_size[0], CELLS[1] * cell_size[1]]
-number_of_pixels = (CELLS[0] * nnn, CELLS[1] * int(round(nnn * cell_size[1] / cell_size[0])))
+number_of_pixels = (CELLS[0] * nnn, CELLS[1] * (nnn if GRID == 'adapted'      # adapted: n x n per cell (Martin)
+                                                 else int(round(nnn * cell_size[1] / cell_size[0]))))
 dim              = len(domain_size)
 h_x, h_y = domain_size[0] / number_of_pixels[0], domain_size[1] / number_of_pixels[1]   # actual sizes
 
@@ -272,7 +285,7 @@ if MPI.COMM_WORLD.rank == 0:
     print(f'a = {a * L_REF:.3f} mm | ligament = {ligament * L_REF:.3f} mm | '
           f'pixel = {h_x * L_REF:.4f} x {h_y * L_REF:.4f} mm | '
           f'{ligament / max(h_x, h_y):.1f} px across ligament | grid = {number_of_pixels} | '
-          f'cells = {CELLS[0]} x {CELLS[1]} | imperfection = {IMPERFECTION:g} pixel sizes')
+          f'cells = {CELLS[0]} x {CELLS[1]} | imperfection = {IMPERFECTION:g} pixel sizes | grid = {GRID}')
 
 
 
@@ -308,6 +321,7 @@ run_tag            = ('' if tuple(CELLS) == (1, 1) else f'_cells{CELLS[0]}x{CELL
                      ('' if IMPERFECTION == 0 else f'_imp{IMPERFECTION:g}') + ('_gpu' if DEVICE == 'gpu' else '') + \
                      (f'_TM{TM_MU:g}_a{REG_ALPHA:g}' if VOID == 'tmc' else '') + \
                      ('_kK' if VOID == 'tmc' and REG_MODULUS == 'K' else '') + \
+                     ('_adapted' if GRID == 'adapted' else '') + \
                      {'biquadratic_rectangle': '', 'bilinear_rectangle': '_Q1',
                       'biquadratic_rectangle_lobatto': '_Q2L'}[element_type] + (f'_{RUN_TAG}' if RUN_TAG else '')
 solver_tag         = preconditioner_type if SOLVER == 'cg' else 'direct'     # folder: ..._Green_... or ..._direct_...
@@ -374,6 +388,95 @@ phase_host = microstructure_library.get_geometry(
     vol_frac=incl_vol_frac,
     domain_size=cell_size
 )
+# GRID = 'adapted': interface-fitted grid (Martin, _ml_adapted_grid.py, 2026-11-30) ===================================
+#   The nodes of the regular grid are moved by d_g so that element edges follow the circles (Zecevic, Lebensohn,
+#   Capolungo, Mech. Mater. 212 (2026) 105512: muFFTTO.grid_adaptation.adapt_grid). Unknowns, FFT and the sparse
+#   assembly stay on the regular grid; with the grid map x = X + d_g(X), F_g = I + grad_X d_g, J_g = det F_g at the
+#   quadrature points (pull / push below):
+#       F = F_macro + grad_X u . F_g^-1,   energy sum_q w_q J_g W,   gradient B^T W [J_g P F_g^-T],   Hessian likewise,
+#       mean stress sum_q w_q J_g P / V,   'sri': lambda part with the volume mean of F over each element (weights w J_g).
+#   The TMC regularization stays in reference coordinates (Martin: its effect is < 0.2 %).
+GRID_MAP = GRID == 'adapted'
+if GRID_MAP:
+    # interface-fitted grid of the primitive cell (unit square, circles = ellipses there), stacked to the CELLS
+    from muFFTTO import grid_adaptation
+    from muFFTTO.geometry import geometry_stefanus
+
+    def _circles(points):                     # 1 in any circle (void or inclusion), 0 in the matrix
+        return (geometry_stefanus(np.asarray(points), vol_frac=incl_vol_frac, domain_size=cell_size) > 0).astype(float)
+
+    # Gauss-Lobatto integrates AT the element corners: there det F_g must be > 0 too (Martin's grid allows slightly
+    # non-convex elements, det F_g < 0 at a corner, valid only at the interior Gauss points) -> keep the corners valid
+    _adapt_opts = {'min_corner_jacobian': ADAPT_MIN_CORNER_J} if element_type == 'biquadratic_rectangle_lobatto' else {}
+    d_unit, phase_2, adapt_info = grid_adaptation.adapt_grid((nnn, nnn), _circles, method='zecevic', verbose=False,
+                                                             **_adapt_opts)
+    if MPI.COMM_WORLD.rank == 0:
+        print(f"adapted grid {nnn} x {nnn} per cell: misassigned area {adapt_info['misassigned_area']:.1e}, circle "
+              f"fraction {adapt_info['solid_fraction']:.4f} (exact {adapt_info['exact_fraction']:.4f}), max node move "
+              f"{adapt_info['max_move']:.2f} h")
+    # circle elements: void or inclusion from the nearest circle centre (geometry_stefanus: voids at (0, 0),
+    # (1/4, 1/2), (3/4, 1/2), inclusion at (1/2, 0), fractional coordinates of the primitive cell)
+    _i, _j = np.meshgrid(np.arange(nnn), np.arange(nnn), indexing='ij')
+    _cen = np.zeros((2, nnn, nnn))
+    for _di, _dj in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        _cen[0] += ((_i + _di) / nnn + d_unit[0][(_i + _di) % nnn, (_j + _dj) % nnn]) / 4
+        _cen[1] += ((_j + _dj) / nnn + d_unit[1][(_i + _di) % nnn, (_j + _dj) % nnn]) / 4
+    _best, _kind = np.full((nnn, nnn), np.inf), np.zeros((nnn, nnn), dtype=int)
+    for (_cx, _cy), _k in (((0.0, 0.0), 1), ((0.25, 0.5), 1), ((0.75, 0.5), 1), ((0.5, 0.0), 2)):
+        _dx = _cen[0] - _cx; _dx = (_dx - np.round(_dx)) * cell_size[0]
+        _dy = _cen[1] - _cy; _dy = (_dy - np.round(_dy)) * cell_size[1]
+        _dist = np.hypot(_dx, _dy)
+        _kind = np.where(_dist < _best, _k, _kind); _best = np.minimum(_best, _dist)
+    phase_host = np.tile(np.where(phase_2 > 0.5, _kind, 0), tuple(CELLS)).astype(float)
+    # grid displacement of the element corners (physical units, periodic), then of all element nodes (bilinear map;
+    # Q1, Q2 and Q2 Gauss-Lobatto have their nodes at the same places)
+    d_corner = np.tile(d_unit * np.asarray(cell_size)[:, None, None], (1,) + tuple(CELLS))
+    _xyz = to_host(discretization.get_nodal_points_coordinates().s)                 # [dim, node, x, y]
+    _st = np.round((_xyz[:, :, 0, 0] - _xyz[:, :1, 0, 0]) / np.asarray(discretization.pixel_size)[:, None], 6)
+    grid_disp = discretization.get_unknown_size_field(name='grid_displacement')
+    _d10, _d01 = np.roll(d_corner, -1, axis=1), np.roll(d_corner, -1, axis=2)
+    _d11 = np.roll(_d10, -1, axis=2)
+    for _nd in range(_st.shape[1]):
+        _s, _t = _st[0, _nd], _st[1, _nd]
+        grid_disp.s[:, _nd] = xp.asarray((1 - _s) * (1 - _t) * d_corner + _s * (1 - _t) * _d10
+                                         + (1 - _s) * _t * _d01 + _s * _t * _d11)
+    _Fg_field = discretization.get_displacement_gradient_sized_field(name='grid_F')
+    discretization.fft.communicate_ghosts(grid_disp)
+    discretization.apply_gradient_operator_mugrid(u_inxyz=grid_disp, grad_u_ijqxyz=_Fg_field)
+    _Fg = to_host(_Fg_field.s).copy() + np.eye(2)[:, :, None, None, None]          # F_g = I + grad_X d_g
+    Jg = _Fg[0, 0] * _Fg[1, 1] - _Fg[0, 1] * _Fg[1, 0]                               # [q, x, y]
+    if Jg.min() <= 0.0:
+        raise RuntimeError(f'adapted grid: det F_g = {Jg.min():.3e} <= 0 at a quadrature point')
+    Fg_inv = np.stack([np.stack([_Fg[1, 1], -_Fg[0, 1]]), np.stack([-_Fg[1, 0], _Fg[0, 0]])]) / Jg   # F_g^-1
+    Jg, Fg_inv = xp.asarray(Jg), xp.asarray(Fg_inv)
+    if MPI.COMM_WORLD.rank == 0:
+        print(f'grid map: J_g = det F_g in [{float(Jg.min()):.3f}, {float(Jg.max()):.2f}]'
+              f' (sum w J_g = cell area {float((Jg * xp.asarray(to_host(discretization.quadrature_weights))[:, None, None]).sum()):.4f}'
+              f' vs {domain_size[0] * domain_size[1]:.4f})')
+    _wJ = xp.asarray(to_host(discretization.quadrature_weights))[:, None, None] * Jg   # w_q J_g [q, x, y]
+
+
+def pull(G):
+    """physical gradient of a field from its reference (grid) gradient G [i, j, q, x, y]: G F_g^-1 ('pixel': G)"""
+    return xp.einsum('ik...,kj...->ij...', G, Fg_inv) if GRID_MAP else G
+
+
+def push(P):
+    """what B^T W acts on for a physical stress P [i, j, q, x, y]: J_g P F_g^-T ('pixel': P)"""
+    return Jg * xp.einsum('ij...,kj...->ik...', P, Fg_inv) if GRID_MAP else P
+
+
+JW = Jg if GRID_MAP else 1.0                  # volume factor dx = J_g dX at the quadrature points
+
+
+def element_mean(A):
+    """mean of A [i, j, q, x, y] over the quadrature points of each element, kept as [i, j, 1, x, y]: on the adapted
+    grid the volume mean sum_q w_q J_g A_q / sum_q w_q J_g, else the plain mean (as before)"""
+    if GRID_MAP:
+        return (A * _wJ).sum(axis=2, keepdims=True) / _wJ.sum(axis=0)
+    return A.mean(axis=2, keepdims=True)
+
+
 phase_field.s[0, 0] = xp.asarray(phase_host)                             # then copied to the device
 
 matrix_mask = xp.asarray(phase_host == 0)
@@ -455,7 +558,7 @@ def A_dBT_C(A, dB, C):
 def sri_update(F_field, P_field, W_field):
     """SRI stress P and energy W at the deformation gradient F_field; keeps what K_fun needs in sri_state"""
     F   = F_field.s                                   # (2, 2, q, x, y)
-    F0  = xp.broadcast_to(F.mean(axis=2, keepdims=True), F.shape) if INTEGRATION == 'sri' else F   # 'sri': pixel mean of F
+    F0  = xp.broadcast_to(element_mean(F), F.shape) if INTEGRATION == 'sri' else F   # 'sri': element mean of F
     J, J0 = det2(F), det2(F0)
     J_min = MPI.COMM_WORLD.allreduce(min(float(J.min()), float(J0.min())), op=MPI.MIN)
     if J_min <= 0.0:
@@ -473,7 +576,7 @@ def sri_update(F_field, P_field, W_field):
 
 def sri_dP(dF, st):
     """linearised SRI stress dP for the gradient increment dF (2, 2, q, x, y) at the state st"""
-    dF0 = xp.broadcast_to(dF.mean(axis=2, keepdims=True), dF.shape) if INTEGRATION == 'sri' else dF
+    dF0 = xp.broadcast_to(element_mean(dF), dF.shape) if INTEGRATION == 'sri' else dF
     return (st['mu'] * (dF + A_dBT_C(st['FiT'], dF, st['FiT']))
             + st['lam'] * (ddot(st['F0iT'], dF0) * st['F0iT']
                            - (st['lnJ0'] * A_dBT_C(st['F0iT'], dF0, st['F0iT']) if SRI_TANGENT == 'exact' else 0.0)))
@@ -526,11 +629,20 @@ def M_fun_Green(x, Px):
         output_nodal_field_fnxyz=Px
     )
 P_weighted = discretization.get_displacement_gradient_sized_field(name='P_weighted')
+push_field = discretization.get_displacement_gradient_sized_field(name='push_field')   # J_g P F_g^-T (adapted grid)
+
+
+def pushed(P_field_):
+    """the field B^T W acts on: P_field_ itself on the pixel grid (as before), J_g P F_g^-T in push_field if adapted"""
+    if not GRID_MAP:
+        return P_field_
+    push_field.s[...] = push(P_field_.s)
+    return push_field
 
 
 def average_P():
     """volume average of the 1st Piola-Kirchhoff stress P (same averaging as get_homogenized_stress_mugrid)"""
-    P_weighted.s[...] = stress_field.s[...]
+    P_weighted.s[...] = stress_field.s * JW if GRID_MAP else stress_field.s[...]   # adapted grid: dx = J_g dX
     discretization.apply_quadrature_weights_on_gradient_field_mugrid(grad_field=P_weighted)
     local_sum = to_host(P_weighted.s.sum(axis=tuple(range(-dim - 1, 0))))   # summed on the device, 2 x 2 to host
     return MPI.COMM_WORLD.allreduce(local_sum, op=MPI.SUM) / discretization.cell.domain_volume
@@ -562,9 +674,10 @@ def linear_response(E_macro, h=1e-6):
     constitutive_update()
     its = []
     for newton_it in range(10):                     # Newton to convergence: ONE step is not enough, because the
-        discretization.fft.communicate_ghosts(stress_field)          # first residual is dominated by the stiff
-        discretization.apply_gradient_transposed_operator_mugrid(   # inclusion (<P> was 23 % off after 1 step)
-            gradient_field_ijqxyz=stress_field, div_u_fnxyz=rhs_field, apply_weights=True)
+        P_rhs = pushed(stress_field)                                  # first residual is dominated by the stiff
+        discretization.fft.communicate_ghosts(P_rhs)                  # inclusion (<P> was 23 % off after 1 step)
+        discretization.apply_gradient_transposed_operator_mugrid(
+            gradient_field_ijqxyz=P_rhs, div_u_fnxyz=rhs_field, apply_weights=True)
         rhs_field.s[...] *= -1
         norm_r = np.sqrt(discretization.communicator.sum(float(xp.dot(rhs_field.s.ravel(), rhs_field.s.ravel()))))
         if newton_it == 0:
@@ -574,7 +687,7 @@ def linear_response(E_macro, h=1e-6):
         displacement_increment_field.s.fill(0)
         if SOLVER == 'direct':                      # sparse direct: tangent factorised once (it hardly changes)
             if newton_it == 0:
-                direct.factorise(assembly.assemble(lambda dF: sri_dP(dF, sri_state))[free][:, free])
+                direct.factorise(assembly.assemble(lambda dG: push(sri_dP(pull(dG), sri_state)))[free][:, free])
             du = np.zeros(assembly.nb_unknowns)
             du[free] = direct.solve(to_host(rhs_field.s).ravel()[free])
             displacement_increment_field.s[...] = xp.asarray(du.reshape(displacement_increment_field.s.shape))
@@ -585,7 +698,7 @@ def linear_response(E_macro, h=1e-6):
                                         rtol=1e-6, atol=0.0, maxiter=50000, callback=lambda it, fields: its.append(it))
         discretization.apply_gradient_operator_mugrid(u_inxyz=displacement_increment_field,
                                                       grad_u_ijqxyz=strain_fluc_field)
-        total_strain_field.s[...] += strain_fluc_field.s[...]
+        total_strain_field.s[...] += pull(strain_fluc_field.s[...])
         constitutive_update()
     response = average_P() / h
     set_F_identity()
@@ -695,7 +808,8 @@ V_total     = float(np.prod(discretization.nb_of_pixels_global) * float(w_q.sum(
 F_SCALE     = 1.0 / np.prod(discretization.nb_of_pixels_global)   # f = F_SCALE x_f (Martin l. 185)
 INADMISSIBLE_ENERGY = 1e30                                       # finite: inf would give a nan TR ratio
 tr_F_macro  = np.eye(dim)                                         # prescribed macro F of the current load step
-tr_state    = {'hess_at': None, 'F_macro': np.eye(dim), 'cg': 0}   # hess_at: x of the last Hessian state (Martin's hess_at)
+tr_state    = {'hess_at': None, 'F_macro': np.eye(dim), 'cg': 0,    # hess_at: x of the last Hessian state (Martin's hess_at)
+               'inadmissible': 0, 'last_inadmissible': ''}        # inverted trial points of the current load step
 
 # third-medium regularization R = k_r (H^T W H - L^T W L / dim) in the voids only (HuHu-LuLu, Frederiksen et al. 2025)
 USE_REG = VOID == 'tmc'
@@ -743,7 +857,7 @@ def tr_join_dual(u_part, g_f):                # gradient, H v: f component in du
 
 def sum_ll(field):
     """sum over the cell of w_q field_ll (global) = V <field_ll>"""
-    return comm.sum(float(xp.einsum('q...,q->...', field.s[l, l], w_q).sum()))
+    return comm.sum(float(xp.einsum('q...,q->...', field.s[l, l] * JW if GRID_MAP else field.s[l, l], w_q).sum()))
 
 def tr_evaluate(x):
     """F = F_macro + grad u at every quadrature point, then stress, energy and the SRI state"""
@@ -755,22 +869,26 @@ def tr_evaluate(x):
     u_work.s[...] = u_part.reshape(u_work.s.shape)
     discretization.fft.communicate_ghosts(u_work)
     discretization.apply_gradient_operator_mugrid(u_inxyz=u_work, grad_u_ijqxyz=strain_fluc_field)
-    total_strain_field.s[...] = strain_fluc_field.s + xp.asarray(F_mac)[:, :, None, None, None]
+    total_strain_field.s[...] = pull(strain_fluc_field.s) + xp.asarray(F_mac)[:, :, None, None, None]
     constitutive_update()                     # raises RuntimeError for an inverted element
 
 def tr_fun(x):
     """total energy and its gradient (B^T w P, sum w P_ll) -- Martin l. 340-358"""
     try:
         tr_evaluate(x)
-    except RuntimeError:                      # inverted element: inadmissible, the trust region shrinks
+    except RuntimeError as err:               # inverted element: inadmissible, the trust region shrinks
+        tr_state['inadmissible'] += 1         # diagnostics: how often and where (printed per load step)
+        tr_state['last_inadmissible'] = str(err).split(': use smaller')[0]
         set_F_identity()                      # Martin l. 294-297: the state of an inadmissible point is F = I
         constitutive_update()
         return INADMISSIBLE_ENERGY, xp.zeros_like(x)
-    energy = comm.sum(float(xp.einsum('q...,q->...', energy_field.s[0, 0], w_q).sum()))
+    energy = comm.sum(float(xp.einsum('q...,q->...', energy_field.s[0, 0] * JW if GRID_MAP else energy_field.s[0, 0],
+                                      w_q).sum()))
     if not np.isfinite(energy):
         return INADMISSIBLE_ENERGY, xp.zeros_like(x)
-    discretization.fft.communicate_ghosts(stress_field)
-    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=stress_field,
+    P_grad = pushed(stress_field)             # adapted grid: B^T W [J_g P F_g^-T]
+    discretization.fft.communicate_ghosts(P_grad)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=P_grad,
                                                              div_u_fnxyz=tr_out, apply_weights=True)
     g_u = tr_out.s.ravel().copy()
     if USE_REG:  # + 1/2 u.R u in the energy, R u in the gradient
@@ -791,11 +909,14 @@ def tr_hessp(x, v):
     tr_in.s[...] = v_u.reshape(tr_in.s.shape)
     discretization.fft.communicate_ghosts(tr_in)
     discretization.apply_gradient_operator_mugrid(u_inxyz=tr_in, grad_u_ijqxyz=dF_field)
+    if GRID_MAP:
+        dF_field.s[...] = pull(dF_field.s)
     if LAT_UNKNOWN:
         dF_field.s[l, l] += v_f
     dP_field.s[...] = sri_dP(dF_field.s, sri_state)
-    discretization.fft.communicate_ghosts(dP_field)
-    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=dP_field,
+    dP_grad = pushed(dP_field)
+    discretization.fft.communicate_ghosts(dP_grad)
+    discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=dP_grad,
                                                              div_u_fnxyz=tr_out, apply_weights=True)
     Hv = tr_out.s.ravel().copy()
     if USE_REG:
@@ -859,7 +980,7 @@ if PREDICTOR in ('solid', 'auto'):
     pred_rhs = discretization.get_unknown_size_field(name='pred_rhs')
     if SOLVER == 'direct':
         pred_solver = direct_solvers.symmetric_solver(DIRECT_SOLVER)
-        pred_solver.factorise(assembly.assemble(lambda dF: dF * c_pred)[free][:, free])   # constant: factorised once
+        pred_solver.factorise(assembly.assemble(lambda dG: push(pull(dG) * c_pred))[free][:, free])   # constant: once
     else:
         pred_du   = discretization.get_unknown_size_field(name='pred_du')
         pred_grad = discretization.get_displacement_gradient_sized_field(name='pred_grad')
@@ -893,7 +1014,10 @@ def solid_predictor(dF_mac):
     """u increment du with dF_mac + grad du ~ 0 in the voids: min sum_q w_q c |dF_mac + grad du|^2 with c = 1 in the
     voids and PRED_EPS mu / mu_m in the solids. The cell average of grad du is 0, so the cell average of F is still
     the macro F: the solids take about dF_mac / (solid volume fraction)."""
-    pred_cdF.s[...] = xp.asarray(dF_mac)[:, :, None, None, None] * c_pred_x
+    if GRID_MAP:                              # adapted grid: B^T W [J_g (c dF_mac) F_g^-T]
+        pred_cdF.s[...] = push(xp.broadcast_to(xp.asarray(dF_mac)[:, :, None, None, None] * c_pred_x, pred_cdF.s.shape))
+    else:
+        pred_cdF.s[...] = xp.asarray(dF_mac)[:, :, None, None, None] * c_pred_x
     discretization.fft.communicate_ghosts(pred_cdF)
     discretization.apply_gradient_transposed_operator_mugrid(gradient_field_ijqxyz=pred_cdF, div_u_fnxyz=pred_rhs,
                                                              apply_weights=True)
@@ -921,7 +1045,7 @@ def tr_hess(x):
     if LAT_UNKNOWN:
         e_f[nb_u] = 1.0
     column_f = tr_hessp(x, e_f)               # (also brings the SRI state to x)
-    H = assembly.assemble(lambda dF: sri_dP(dF, sri_state))
+    H = assembly.assemble(lambda dG: push(sri_dP(pull(dG), sri_state)))   # 'pixel': push, pull = identity
     if R_sparse is not None:
         H = H + R_sparse  # third-medium regularization (u-u block) TMC
     return sparse_assembly.bordered(H, column_f) if LAT_UNKNOWN else H
@@ -959,6 +1083,7 @@ while t_load < 1.0 - 1e-12:
     tr_F_macro[...] = np.eye(dim) + (t_load + d_t) * E_LOAD * load_pattern
     tr_state['hess_at'], tr_state['cg'] = None, 0
     tr_state['pred_its'], pred_used = 0, False
+    tr_state['inadmissible'], tr_state['last_inadmissible'] = 0, ''
 
     def solid_start():                        # start point with the 'solid' predictor (host vector)
         dF_mac = d_t * E_LOAD * load_pattern
@@ -1005,13 +1130,17 @@ while t_load < 1.0 - 1e-12:
         sum_CG_its += res.nfactorisations    # (direct solver: factorisations instead of CG iterations)
         solver_info = (f'factorisations {res.nfactorisations}, negative eigenvalues {res.negative_eigenvalues}'
                        + (', solid predictor' if pred_used and PREDICTOR == 'auto' else ''))
+    if tr_state['inadmissible']:              # (both solvers) inverted trial points that the trust region rejected
+        solver_info += f', inverted trial points {tr_state["inadmissible"]}'
     sum_Newton_its += res.nit
     ok = bool(res.success) and res.fun < 0.5 * INADMISSIBLE_ENERGY
     if not ok:                                # keep x_cur (last converged state), halve the step
         d_t *= 0.5
         if rank0:
             print(f'  t = {t_load + 2 * d_t:.4f}: trust region failed ({res.message}) -> halve the step to '
-                  f'{d_t * E_LOAD * EPS_MAX.get(LOAD_DIRECTION, 1.0):.2e}', flush=True)
+                  f'{d_t * E_LOAD * EPS_MAX.get(LOAD_DIRECTION, 1.0):.2e} | inverted trial points: '
+                  f'{tr_state["inadmissible"]}' + (f', last: {tr_state["last_inadmissible"]}'
+                                                   if tr_state['inadmissible'] else ''), flush=True)
         if d_t < min_step:
             if rank0:
                 print('  step below min_step: stopping', flush=True)
@@ -1056,9 +1185,13 @@ while t_load < 1.0 - 1e-12:
         L_cell = np.diag(domain_size)
         u_unit_cell.s[0] = displacement_fluctuation_field.s[0] / domain_size[0]
         u_unit_cell.s[1] = displacement_fluctuation_field.s[1] / domain_size[1]
+        if GRID_MAP:                          # grid nodes moved by d_g (normalised like the fluctuation)
+            grid_unit = discretization.get_unknown_size_field(name='grid_displacement_unit')
+            grid_unit.s[0] = grid_disp.s[0] / domain_size[0]
+            grid_unit.s[1] = grid_disp.s[1] / domain_size[1]
         x_plot_ixyz = visualization_utils.get_deformed_grid_coords_two_dim(
             discretization, macro_gradient_ij=np.linalg.inv(L_cell) @ total_macro_gradient @ L_cell,
-            displacement_fluctuation=u_unit_cell)
+            displacement_fluctuation=u_unit_cell, grid_nodes_displacement_inxyz=grid_unit if GRID_MAP else None)
         visualization_utils.plot_field_on_grid(coordinates_for_plot=x_plot_ixyz, field_to_plot=phase_field.s[0, 0],
                                                name=f'TR, increment {inc + 1}, eps = {hist["eps_nominal"][-1]:.4f}')
         plt.gcf().savefig(figure_folder_path + f'deformed_inc{inc:03d}.png', dpi=150)   # save the deformed cell
@@ -1080,7 +1213,8 @@ _info['elapsed_time']    = elapsed_time
 if discretization.communicator.rank == 0:
     print('=' * 70)
     print(f'element_type     : {element_type} | integration: {INTEGRATION} | tangent: {SRI_TANGENT} | material: {MATERIAL}')
-    print(f'number_of_pixels : {number_of_pixels}  (cells {CELLS[0]} x {CELLS[1]}, imperfection {IMPERFECTION:g})')
+    print(f'number_of_pixels : {number_of_pixels}  (cells {CELLS[0]} x {CELLS[1]}, imperfection {IMPERFECTION:g}, '
+          f'grid {GRID})')
     print(f'solver           : {SOLVER}' + (f' (direct solver: {direct.name}, void: {VOID})' if SOLVER == 'direct'
                                              else f' (preconditioner: {preconditioner_type}, void: {VOID})'))
     print(f'MPI processes    : {MPI.COMM_WORLD.size}')
@@ -1139,7 +1273,7 @@ if discretization.communicator.rank == 0 and LOAD_MODE == 'fig4':
                 ax.plot(eps_nom, slope * eps_nom, style, lw=1, label=f'paper {name} (initial slope, digitised)')
         ax.plot(eps_nom, stress_MPa, 'o-', color='tab:green', ms=3,
                 label=f'muFFTTO finite strain ({number_of_pixels[0]}x{number_of_pixels[1]}, {CELLS[0]}x{CELLS[1]} cells, '
-                      f'{element_type}, {INTEGRATION}, {MATERIAL})')
+                      f'{element_type}, {INTEGRATION}, {MATERIAL}' + (', adapted grid)' if GRID_MAP else ')'))
         ax.axvline(EPS_CR[LOAD_DIRECTION], color='k', ls=':', lw=1)  # eps_cr, dotted as in the paper
         ax.set_xlim(0, x_top)
         ax.xaxis.set_major_locator(plt.MaxNLocator(5))
