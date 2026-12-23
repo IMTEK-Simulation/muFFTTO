@@ -19,7 +19,7 @@ from muFFTTO import direct_solvers, solvers_nonlinear, sparse_assembly
 
 # Numerical settings ============================
 NX = 32                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
-N_inc = 5                  # number of load steps (nominal; a failed trust-region solve halves the step)
+N_inc = 20                  # number of load steps (nominal; a failed trust-region solve halves the step)
 NEWTON_TOL = 5e-7           # only for the small-strain probe of NU_LAT / E_eff below (|r| / |r0| of its Newton solve)
 E_LOAD = 1                  # scales the total macro load below (finite strain: response is NOT linear in E_LOAD)
 SAVE_PER_IT = False         # save the .npy fields of every load step (False on the laptop: OpenMPI crashes on the long OneDrive path)
@@ -43,7 +43,7 @@ VOID        = 'tmc'       # 'hole' = true hole: mu = lam = 0 and F = I inside (a
                             #          Martin --third_medium): void faces can come into contact. Command line: --void tmc
 TM_MU         = 1e-6        # 'tmc': shear modulus of the third medium / mu_m (Frederiksen: gamma_0 = 1e-7 ... 1e-6)
 TM_LAM_OVER_MU = 1.5        # 'tmc': lambda / mu of the third medium (1.5: nu = 0.3, Martin --tm_lam_over_mu)
-REG_ALPHA     = 1e-6        # 'tmc': regularization k_r = alpha L^2 mu_m (Frederiksen Table 3: alpha = 1e-6)
+REG_ALPHA     = 2e-8        # 'tmc': regularization k_r = alpha L^2 mu_m (Frederiksen Table 3: alpha = 1e-6)
 REG_MODULUS   = 'K'        # 'tmc': modulus in k_r = alpha L^2 (...): 'mu' = mu_m (as before); 'K' = 3D bulk modulus of
                             #   the matrix lam + 2 mu / 3 (Frederiksen Eq. 3: k_r = alpha L^2 K, ~1000 x stronger)\nabla\nabla\nabla\nabla\nabla\nabla\nabla\nabla
 LATERAL     = 'exact'       # 'exact'  = F_ll is an unknown of the energy minimization -> <P_ll> = 0 (as Martin)
@@ -73,15 +73,33 @@ PRED_EPS      = 1e-6        # 'solid' predictor: weight of the solids (x mu / mu
 PRED_TOL      = 1e-4        # 'solid' predictor with 'cg': relative CG tolerance of its solve (only a start point)
 PRED_MAXITER  = 5000        # 'solid' predictor with 'cg': CG iterations at most (then the last iterate is used)
 MIN_STEP_DIV  = 64          # the run stops when a halved load step falls below (1 / N_inc) / MIN_STEP_DIV
-GRID          = 'adapted'     # 'pixel' = regular pixel grid (as before) | 'adapted' = interface-fitted grid (Martin,
+GRID          = 'pixel'     # 'pixel' = regular pixel grid (as before) | 'adapted' = interface-fitted grid (Martin,
                             #   _ml_adapted_grid.py): the nodes are moved so that element edges follow the circles (no
                             #   stair-step corners, exact ligament widths). 'adapted': n x n elements per primitive cell
                             #   (so Ny = 2n for the 1 x 2 cells, not 1.73 n), only with SOLVER = 'direct'. Command line: --grid
 ADAPT_MIN_CORNER_J = 0.02   # 'adapted' + Gauss-Lobatto only: smallest det F_g / h^2 at the element corners (Lobatto
                             #   points are the corners; Gauss Q2 / Q1 keep Martin's grid exactly). Command line:
                             #   --adapt_min_corner_j
-CELLS         = (1, 2)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
-IMPERFECTION  = 1e-3         # Martin --imperfection, in pixel sizes (e.g. 1e-3); 0 = perfect cell
+CELLS         = (1, 1)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
+IMPERFECTION  = 1e-3        # Martin --imperfection, in pixel sizes (e.g. 1e-3); 0 = perfect cell
+GEOMETRY      = 'hertz'     # 'composite' = Li & Rudykh (2019) Composite A (Fig. 4, as before)
+                            # 'hertz'     = Hertz contact test of the TMC (Martin, hertz_contact_2D_TMC_ml.py): periodic
+                            #   L x L cell, substrate | third medium | indenter, mean compression in y (lateral side free),
+                            #   pressure on the substrate compared with the analytical Hertz solution
+                            #   (hertz_contact_2D_analytical_ml.py, next to this script). Uses the same material, SRI,
+                            #   HuHu-LuLu regularization, trust region and predictor as the composite. Sets VOID 'tmc',
+                            #   LATERAL 'exact', direction Y, cells 1 x 1, imperfection 0. --grid adapted = Martin's mapped
+                            #   grid (element rows follow the indenter surface), --grid pixel = staircase surface.
+                            #   -inc = load steps in the contact range (Martin: 40). Command line: --geometry hertz
+# Hertz test (GEOMETRY = 'hertz' only): lengths in units of the cell L, moduli in units of mu of the substrate =========
+HZ_SHAPE       = 'arc'     # 'arc' = one circular arc over the whole cell width (R > L/2) | 'ball' = circle near the
+                           #   tip, then a smooth blend to a flat surface (R <= L/2)
+HZ_R           = None      # indenter radius / L (None: 1 for 'arc', 0.25 for 'ball')
+HZ_GAP         = 1 / 16    # initial gap at the tip / L (rounded to whole element rows, >= 1 row)
+HZ_NU          = 0.3       # Poisson ratio of substrate and indenter (0.4995 = Lambda/mu 1000 of the composite)
+HZ_INDENTER_MU = 1.0       # indenter shear modulus / substrate (1 = soft on soft, as the void faces of the composite;
+                           #   1000 = Martin's default, nearly rigid indenter)
+HZ_A_MAX       = 1 / 16    # stop when the Hertz half-width a(P) > HZ_A_MAX L
 # Device (as Martin --device) =========================================================================================
 DEVICE        = 'cpu'       # 'cpu' = numpy (as before) | 'gpu' = CuPy, needs muGrid built with CUDA, CuPy and a muFFTTO
                             #   whose Discretization has the device option; only with SOLVER = 'cg'. Command line:
@@ -181,16 +199,23 @@ SETTINGS = [   # (option, variable at the top, type or list of choices, help); b
     ('--newton_tol',        'NEWTON_TOL',        float,                     'small-strain probe: Newton tolerance'),
     ('--nu_mode',           'NU_MODE',           ['auto', 'table'],         'small-strain probe: computed or from the table'),
     # geometry and load
-    ('--grid',              'GRID',              ['pixel', 'adapted'],      "'pixel' grid or interface-fitted 'adapted' grid"),
+    ('--grid',              'GRID',              ['pixel', 'adapted'],      "'pixel' grid or interface-fitted 'adapted' grid (hertz: mapped)"),
     ('--adapt_min_corner_j', 'ADAPT_MIN_CORNER_J', float,                   "'adapted' + Lobatto: min corner det F_g / h^2"),
     ('--cells',           'CELLS',             cells_type,                "'1x1' primitive cell, '1x2' supercell"),
     ('--imperfection',      'IMPERFECTION',      float,                     'imperfection in pixel sizes (0 = perfect)'),
+    ('--geometry',          'GEOMETRY',          ['composite', 'hertz'],    "'composite' (Fig. 4) or the 'hertz' contact test"),
+    ('--hz_shape',          'HZ_SHAPE',          ['arc', 'ball'],           "'hertz': indenter surface"),
+    ('--hz_R',              'HZ_R',              float,                     "'hertz': indenter radius / L (None: 1 arc, 0.25 ball)"),
+    ('--hz_gap',            'HZ_GAP',            float,                     "'hertz': initial gap at the tip / L"),
+    ('--hz_nu',             'HZ_NU',             float,                     "'hertz': Poisson ratio of substrate and indenter"),
+    ('--hz_indenter_mu',    'HZ_INDENTER_MU',    float,                     "'hertz': indenter mu / substrate mu"),
+    ('--hz_a_max',          'HZ_A_MAX',          float,                     "'hertz': stop when a_Hertz > this (x L)"),
     ('--load_mode',         'LOAD_MODE',         ['fig4', 'manual'],        "'fig4' uniaxial compression or 'manual'"),
     ('--direction',         'LOAD_DIRECTION',    ['X', 'Y'],                "'X' = Fig. 4(a), 'Y' = Fig. 4(b)"),
     ('--e_load',            'E_LOAD',            float,                     'scales the total macro load'),
     # output
     ('--plot_load_cases',   'plot_load_cases',   bool,                      'deformed cell after every step (serial CPU)'),
-    ('--plot_fig4',         'plot_fig4',         bool,                      'Fig. 4 stress-strain plot at the end'),
+    ('--plot_fig4',         'plot_fig4',         bool,                      'Fig. 4 plot at the end (hertz: Hertz comparison)'),
     ('--plot_paper_slopes', 'PLOT_PAPER_SLOPES', bool,                      'also plot the paper initial slopes'),
     ('--tag',               'RUN_TAG',           str,                       'extra text appended to the output folder names'),
 ]
@@ -211,6 +236,18 @@ for _, name_, _, _ in SETTINGS:               # command line -> the settings at 
 nnn         = int(args.nb_pixel)
 ninc        = int(args.nb_increments)
 save_per_it =  args.save_per_it
+HERTZ       = GEOMETRY == 'hertz'
+if HERTZ:                                     # Hertz contact test (Martin, hertz_contact_2D_TMC_ml.py)
+    if SOLVER != 'direct':
+        raise RuntimeError("--geometry hertz: only with --solver direct (as Martin's hertz_contact_2D_TMC_ml.py)")
+    if element_type == 'bilinear_rectangle':
+        raise RuntimeError('--geometry hertz: Q2 elements only (the pressure is read at the top row of the 3 x 3 '
+                           'quadrature points)')
+    for name_, val_ in (('VOID', 'tmc'), ('LATERAL', 'exact'), ('LOAD_MODE', 'fig4'), ('LOAD_DIRECTION', 'Y'),
+                        ('CELLS', (1, 1)), ('IMPERFECTION', 0.0), ('E_LOAD', 1.0), ('NU_MODE', 'skip')):
+        if globals()[name_] != val_ and name_ != 'NU_MODE' and MPI.COMM_WORLD.rank == 0:
+            print(f'--geometry hertz: {name_} = {globals()[name_]} -> {val_}', flush=True)
+        globals()[name_] = val_
 if PREDICTOR == 'default':                    # Martin's 'solid' for the direct solver, 'auto' for CG
     PREDICTOR = 'solid' if SOLVER == 'direct' else 'auto'
 if element_type == 'bilinear_rectangle' and INTEGRATION == 'full' and MPI.COMM_WORLD.rank == 0:
@@ -247,45 +284,96 @@ def to_host(a_):
 # problem setup
 # ============================================================================
 
-# Unit Cells input: -- PHYSICAL units ===================
-R_MM         = 3.0              # void & inclusion radius r                      [mm]
-MU_M_MPA     = 0.6              # matrix shear modulus mu^(m) (FLX9860)           [MPa]
-# MU_I_MPA     = 600.0            # stiff inclusion shear modulus mu^(i) (VeroWhite) [MPa]
-# LAM_OVER_MU  = 1e3              # Lambda / mu, matrix and inclusion (Sec. 3, after Eq. 1) [-]
-MU_I_MPA     = {'paper': 600.0, 'simplified': 6.0}[MATERIAL]     # inclusion shear modulus mu^(i) [MPa] (paper: 600)
-LAM_OVER_MU  = {'paper': 1e3,   'simplified': 100.0}[MATERIAL]   # Lambda / mu, matrix and inclusion [-] (paper: 1000)
-C_MATRIX     = 0.25             # target matrix volume fraction c^(m) ratio            [-]
-SPECIMEN_MM  = (92.37, 91.42)   # specimen width x height (finite sample, check only) [mm]
-THICKNESS_MM = 10.0             # out-of-plane thickness -> plane strain, not used in 2D [mm]
-MU_V_MPA     = {'soft': 1e-3, 'tmc': TM_MU}.get(VOID, 0.0) * MU_M_MPA   # void: stand-in / third medium [MPa], 0: hole
+if HERTZ:
+    # Hertz test (Martin, hertz_contact_2D_TMC_ml.py): periodic L x L cell, from bottom to top: substrate (phase 0) |
+    # gap of third medium (phase 1, HZ_GAP at the tip) | indenter (phase 2), 0.3 L thick at the tip and bonded to the
+    # substrate of the cell above (periodicity). Lengths in units of L, stresses in units of mu of the substrate.
+    import hertz_contact_2D_analytical_ml as hz   # Martin's analytical Hertz solution (in the folder of this script)
+    L_REF, S_REF = 1.0, 1.0                       # nondimensional: the CSV / print values are in units of mu, not MPa
+    LAM_OVER_MU  = 2 * HZ_NU / (1 - 2 * HZ_NU)    # plane strain: nu = lambda / (2 (lambda + mu)), substrate and indenter
+    CONTRAST     = HZ_INDENTER_MU                 # indenter mu / substrate mu (phase 2 = the 'inclusion' below)
+    MU_VOID      = TM_MU                          # third medium (phase 1 = the 'void' below)
+    hz_L = 1.0
+    hz_R = HZ_R if HZ_R is not None else (1.0 if HZ_SHAPE == 'arc' else 0.25)
+    h_hz = hz_L / nnn
+    hz_gap_rows = max(1, round(HZ_GAP / h_hz))
+    hz_G0       = hz_gap_rows * h_hz              # initial gap at the tip (whole rows)
+    hz_Y_TIP    = round(0.7 * hz_L / h_hz) * h_hz  # tip of the indenter (a grid row): 0.3 L of indenter above it
+    hz_H        = hz_Y_TIP - hz_G0                # substrate thickness
+    if nnn % 4:
+        raise ValueError('--geometry hertz: -n must be a multiple of 4')
+    if HZ_SHAPE == 'arc' and hz_R <= 0.5 * hz_L:
+        raise ValueError('--hz_shape arc needs --hz_R > 0.5 (the arc spans the whole cell width)')
+    if HZ_SHAPE == 'ball':
+        if hz_R > 0.5 * hz_L:
+            raise ValueError('--hz_shape ball needs --hz_R <= 0.5 (circle up to R/2 from the tip, flat beyond R)')
+        _X1, _X2 = 0.5 * hz_R, 1.0 * hz_R         # circle for |x - L/2| <= X1, flat for >= X2
+        _S1, _D1 = hz_R - np.sqrt(hz_R ** 2 - _X1 ** 2), _X1 / np.sqrt(hz_R ** 2 - _X1 ** 2)
+        _S2 = _S1 + 0.5 * _D1 * (_X2 - _X1)
 
-# Reference scales (nondimensionalisation) ====================================================
-L_REF = R_MM        # length scale  [mm]  -> lengths in units of r
-S_REF = MU_M_MPA    # stress scale  [MPa] -> stresses / moduli in units of mu^(m)
+    def hz_surface_height(x):
+        """height s(x) of the indenter surface above its tip (periodic in x)"""
+        u_ = np.abs(np.mod(x, hz_L) - hz_L / 2)
+        circle_ = hz_R - np.sqrt(np.clip(hz_R ** 2 - u_ ** 2, 0, None))
+        if HZ_SHAPE == 'arc':
+            return circle_
+        blend_ = _S1 + _D1 * (u_ - _X1) - 0.5 * _D1 * (u_ - _X1) ** 2 / (_X2 - _X1)   # slope D1 -> 0, C1 at X1 and X2
+        return np.where(u_ <= _X1, circle_, np.where(u_ <= _X2, blend_, _S2))
 
-# Nondimensional quantities used by the solver (derived, do not edit) =========================
-c_matrix = C_MATRIX
-r = R_MM / L_REF                        # = 1
-CONTRAST = MU_I_MPA / S_REF             # = 1000
-MU_VOID = MU_V_MPA / S_REF              # 'soft': 1e-3; 'tmc': TM_MU; 'hole': 0 (F = I is set inside the hole)
-incl_vol_frac = 1.0 - c_matrix          # total circle fraction (voids + stiff)
+    def hz_psi(y):
+        """0 in the substrate, 0 -> 1 across the gap, 1 -> 0 from the tip to the top of the cell"""
+        return np.where(y <= hz_H, 0.0, np.where(y <= hz_Y_TIP, (y - hz_H) / hz_G0, (hz_L - y) / (hz_L - hz_Y_TIP)))
 
-# Domain: TRIANGULAR lattice (paper Fig. 1a), centre spacing a, periodic cell 2a x sqrt(3)a
-a = r * np.sqrt(2 * np.pi / (np.sqrt(3) * incl_vol_frac))
-ligament = a - 2 * r                                            # thinnest matrix ligament (void-void)
+    cell_size        = [hz_L, hz_L]
+    domain_size      = [hz_L, hz_L]
+    number_of_pixels = (nnn, nnn)
+    dim              = len(domain_size)
+    h_x, h_y = domain_size[0] / number_of_pixels[0], domain_size[1] / number_of_pixels[1]
+    if MPI.COMM_WORLD.rank == 0:
+        print(f'Hertz test: cell L x L, {HZ_SHAPE} R = {hz_R:g} L, n = {nnn} (h = L/{nnn}), '
+              f'{"mapped" if GRID == "adapted" else "pixel"} grid, {element_type}, {INTEGRATION} | gap {hz_gap_rows} rows = '
+              f'{hz_G0:.4f} L, substrate H = {hz_H:.3f} L | nu {HZ_NU:g}, indenter mu {HZ_INDENTER_MU:g} | third medium mu '
+              f'{TM_MU:g}, lambda/mu {TM_LAM_OVER_MU:g}, alpha {REG_ALPHA:g} (k_r with {REG_MODULUS})')
+else:
+    # Unit Cells input: -- PHYSICAL units ===================
+    R_MM         = 3.0              # void & inclusion radius r                      [mm]
+    MU_M_MPA     = 0.6              # matrix shear modulus mu^(m) (FLX9860)           [MPa]
+    # MU_I_MPA     = 600.0            # stiff inclusion shear modulus mu^(i) (VeroWhite) [MPa]
+    # LAM_OVER_MU  = 1e3              # Lambda / mu, matrix and inclusion (Sec. 3, after Eq. 1) [-]
+    MU_I_MPA     = {'paper': 600.0, 'simplified': 6.0}[MATERIAL]     # inclusion shear modulus mu^(i) [MPa] (paper: 600)
+    LAM_OVER_MU  = {'paper': 1e3,   'simplified': 100.0}[MATERIAL]   # Lambda / mu, matrix and inclusion [-] (paper: 1000)
+    C_MATRIX     = 0.25             # target matrix volume fraction c^(m) ratio            [-]
+    SPECIMEN_MM  = (92.37, 91.42)   # specimen width x height (finite sample, check only) [mm]
+    THICKNESS_MM = 10.0             # out-of-plane thickness -> plane strain, not used in 2D [mm]
+    MU_V_MPA     = {'soft': 1e-3, 'tmc': TM_MU}.get(VOID, 0.0) * MU_M_MPA   # void: stand-in / third medium [MPa], 0: hole
 
-cell_size        = [2 * a, np.sqrt(3) * a]
-domain_size      = [CELLS[0] * cell_size[0], CELLS[1] * cell_size[1]]
-number_of_pixels = (CELLS[0] * nnn, CELLS[1] * (nnn if GRID == 'adapted'      # adapted: n x n per cell (Martin)
-                                                 else int(round(nnn * cell_size[1] / cell_size[0]))))
-dim              = len(domain_size)
-h_x, h_y = domain_size[0] / number_of_pixels[0], domain_size[1] / number_of_pixels[1]   # actual sizes
+    # Reference scales (nondimensionalisation) ====================================================
+    L_REF = R_MM        # length scale  [mm]  -> lengths in units of r
+    S_REF = MU_M_MPA    # stress scale  [MPa] -> stresses / moduli in units of mu^(m)
 
-if MPI.COMM_WORLD.rank == 0:
-    print(f'a = {a * L_REF:.3f} mm | ligament = {ligament * L_REF:.3f} mm | '
-          f'pixel = {h_x * L_REF:.4f} x {h_y * L_REF:.4f} mm | '
-          f'{ligament / max(h_x, h_y):.1f} px across ligament | grid = {number_of_pixels} | '
-          f'cells = {CELLS[0]} x {CELLS[1]} | imperfection = {IMPERFECTION:g} pixel sizes | grid = {GRID}')
+    # Nondimensional quantities used by the solver (derived, do not edit) =========================
+    c_matrix = C_MATRIX
+    r = R_MM / L_REF                        # = 1
+    CONTRAST = MU_I_MPA / S_REF             # = 1000
+    MU_VOID = MU_V_MPA / S_REF              # 'soft': 1e-3; 'tmc': TM_MU; 'hole': 0 (F = I is set inside the hole)
+    incl_vol_frac = 1.0 - c_matrix          # total circle fraction (voids + stiff)
+
+    # Domain: TRIANGULAR lattice (paper Fig. 1a), centre spacing a, periodic cell 2a x sqrt(3)a
+    a = r * np.sqrt(2 * np.pi / (np.sqrt(3) * incl_vol_frac))
+    ligament = a - 2 * r                                            # thinnest matrix ligament (void-void)
+
+    cell_size        = [2 * a, np.sqrt(3) * a]
+    domain_size      = [CELLS[0] * cell_size[0], CELLS[1] * cell_size[1]]
+    number_of_pixels = (CELLS[0] * nnn, CELLS[1] * (nnn if GRID == 'adapted'      # adapted: n x n per cell (Martin)
+                                                     else int(round(nnn * cell_size[1] / cell_size[0]))))
+    dim              = len(domain_size)
+    h_x, h_y = domain_size[0] / number_of_pixels[0], domain_size[1] / number_of_pixels[1]   # actual sizes
+
+    if MPI.COMM_WORLD.rank == 0:
+        print(f'a = {a * L_REF:.3f} mm | ligament = {ligament * L_REF:.3f} mm | '
+              f'pixel = {h_x * L_REF:.4f} x {h_y * L_REF:.4f} mm | '
+              f'{ligament / max(h_x, h_y):.1f} px across ligament | grid = {number_of_pixels} | '
+              f'cells = {CELLS[0]} x {CELLS[1]} | imperfection = {IMPERFECTION:g} pixel sizes | grid = {GRID}')
 
 
 
@@ -321,14 +409,16 @@ run_tag            = ('' if tuple(CELLS) == (1, 1) else f'_cells{CELLS[0]}x{CELL
                      ('' if IMPERFECTION == 0 else f'_imp{IMPERFECTION:g}') + ('_gpu' if DEVICE == 'gpu' else '') + \
                      (f'_TM{TM_MU:g}_a{REG_ALPHA:g}' if VOID == 'tmc' else '') + \
                      ('_kK' if VOID == 'tmc' and REG_MODULUS == 'K' else '') + \
-                     ('_adapted' if GRID == 'adapted' else '') + \
+                     (('_mapped' if GRID == 'adapted' else '_pixel') if HERTZ else
+                      ('_adapted' if GRID == 'adapted' else '')) + \
                      {'biquadratic_rectangle': '', 'bilinear_rectangle': '_Q1',
                       'biquadratic_rectangle_lobatto': '_Q2L'}[element_type] + (f'_{RUN_TAG}' if RUN_TAG else '')
 solver_tag         = preconditioner_type if SOLVER == 'cg' else 'direct'     # folder: ..._Green_... or ..._direct_...
-data_folder_path   = (file_folder_path + '/exp_data/' + script_name + '/'
-                      + f'Nx={number_of_pixels[0]}Ny={number_of_pixels[1]}_{solver_tag}_{LOAD_DIRECTION}_{MATERIAL}_{INTEGRATION}{run_tag}/')
-figure_folder_path = (file_folder_path + '/figures/' + script_name + '/'
-                      + f'Nx={number_of_pixels[0]}Ny={number_of_pixels[1]}_{solver_tag}_{LOAD_DIRECTION}_{MATERIAL}_{INTEGRATION}{run_tag}/')
+case_name          = (f'hertz_{HZ_SHAPE}_R{hz_R:g}_n{nnn}_nu{HZ_NU:g}_ind{HZ_INDENTER_MU:g}_gap{HZ_GAP:g}_{INTEGRATION}'
+                      if HERTZ else   # composite: the folder names as before
+                      f'Nx={number_of_pixels[0]}Ny={number_of_pixels[1]}_{solver_tag}_{LOAD_DIRECTION}_{MATERIAL}_{INTEGRATION}')
+data_folder_path   = file_folder_path + '/exp_data/' + script_name + '/' + case_name + f'{run_tag}/'
+figure_folder_path = file_folder_path + '/figures/' + script_name + '/' + case_name + f'{run_tag}/'
 
 if discretization.communicator.rank == 0:
     os.makedirs(data_folder_path,   exist_ok=True)
@@ -373,21 +463,38 @@ _info['mu_void']    = mu_void
 _info['E_LOAD']     = E_LOAD
 
 # ============================================================================
-# geometry — Composite A (0 = matrix, 1 = void, 2 = stiff inclusion)
+# geometry — Composite A (0 = matrix, 1 = void, 2 = stiff inclusion), or the Hertz cell (0 = substrate,
+#            1 = third medium, 2 = indenter)
 # ============================================================================
-geometry_ID = 'geometry_stefanus'
-
 phase_field = discretization.get_scalar_field(name='phase_field')
-coords_all  = to_host(discretization.fft.coords)                          # geometry is built on the host
-coords_prim = np.stack([np.mod(coords_all[0] * CELLS[0], 1.0),
-                        np.mod(coords_all[1] * CELLS[1], 1.0)])
-phase_host = microstructure_library.get_geometry(
-    nb_voxels=discretization.nb_of_pixels,
-    microstructure_name=geometry_ID,
-    coordinates=coords_prim,
-    vol_frac=incl_vol_frac,
-    domain_size=cell_size
-)
+if HERTZ:
+    # phases of the Hertz cell: 0 = substrate, 1 = third medium, 2 = indenter (the codes of matrix, void, inclusion)
+    geometry_ID = 'hertz'
+    hz_Xn = to_host(discretization.get_nodal_points_coordinates().s)              # [dim, node, x, y] regular grid
+    _rows = np.broadcast_to(np.arange(nnn)[None, :], (nnn, nnn))                  # [x, y]: element row = y index
+    if GRID == 'adapted':     # mapped grid: the row above the gap lies exactly on the indenter surface
+        phase_host = np.where(_rows < round(hz_H / h_hz), 0,
+                              np.where(_rows < round(hz_Y_TIP / h_hz), 1, 2)).astype(float)
+    else:                     # pixel grid: the indenter is the pixels whose centre is above its surface (staircase)
+        _xc, _yc = (np.arange(nnn)[:, None] + 0.5) * h_hz, (np.arange(nnn)[None, :] + 0.5) * h_hz
+        phase_host = np.where(_rows < round(hz_H / h_hz), 0,
+                              np.where(_yc >= hz_Y_TIP + hz_surface_height(_xc), 2, 1)).astype(float)
+        if MPI.COMM_WORLD.rank == 0:
+            print(f'pixel grid: the tip is a flat facet of {int((phase_host[:, round(hz_Y_TIP / h_hz)] == 2).sum())} '
+                  f'pixels', flush=True)
+else:
+    geometry_ID = 'geometry_stefanus'
+
+    coords_all  = to_host(discretization.fft.coords)                          # geometry is built on the host
+    coords_prim = np.stack([np.mod(coords_all[0] * CELLS[0], 1.0),
+                            np.mod(coords_all[1] * CELLS[1], 1.0)])
+    phase_host = microstructure_library.get_geometry(
+        nb_voxels=discretization.nb_of_pixels,
+        microstructure_name=geometry_ID,
+        coordinates=coords_prim,
+        vol_frac=incl_vol_frac,
+        domain_size=cell_size
+    )
 # GRID = 'adapted': interface-fitted grid (Martin, _ml_adapted_grid.py, 2026-11-30) ===================================
 #   The nodes of the regular grid are moved by d_g so that element edges follow the circles (Zecevic, Lebensohn,
 #   Capolungo, Mech. Mater. 212 (2026) 105512: muFFTTO.grid_adaptation.adapt_grid). Unknowns, FFT and the sparse
@@ -396,50 +503,57 @@ phase_host = microstructure_library.get_geometry(
 #       F = F_macro + grad_X u . F_g^-1,   energy sum_q w_q J_g W,   gradient B^T W [J_g P F_g^-T],   Hessian likewise,
 #       mean stress sum_q w_q J_g P / V,   'sri': lambda part with the volume mean of F over each element (weights w J_g).
 #   The TMC regularization stays in reference coordinates (Martin: its effect is < 0.2 %).
+#   GEOMETRY = 'hertz': Martin's mapped grid x' = x, y' = y + s(x) psi(y) (s = height of the indenter surface above its
+#   tip, psi: 0 in the substrate, 0 -> 1 across the gap rows, 1 -> 0 from the tip to the top), exact at every Q2 node.
 GRID_MAP = GRID == 'adapted'
 if GRID_MAP:
-    # interface-fitted grid of the primitive cell (unit square, circles = ellipses there), stacked to the CELLS
-    from muFFTTO import grid_adaptation
-    from muFFTTO.geometry import geometry_stefanus
+    if HERTZ:
+        grid_disp = discretization.get_unknown_size_field(name='grid_displacement')
+        grid_disp.s[...] = 0.0
+        grid_disp.s[1] = xp.asarray(hz_surface_height(hz_Xn[0]) * hz_psi(hz_Xn[1]))
+    else:
+        # interface-fitted grid of the primitive cell (unit square, circles = ellipses there), stacked to the CELLS
+        from muFFTTO import grid_adaptation
+        from muFFTTO.geometry import geometry_stefanus
 
-    def _circles(points):                     # 1 in any circle (void or inclusion), 0 in the matrix
-        return (geometry_stefanus(np.asarray(points), vol_frac=incl_vol_frac, domain_size=cell_size) > 0).astype(float)
+        def _circles(points):                     # 1 in any circle (void or inclusion), 0 in the matrix
+            return (geometry_stefanus(np.asarray(points), vol_frac=incl_vol_frac, domain_size=cell_size) > 0).astype(float)
 
-    # Gauss-Lobatto integrates AT the element corners: there det F_g must be > 0 too (Martin's grid allows slightly
-    # non-convex elements, det F_g < 0 at a corner, valid only at the interior Gauss points) -> keep the corners valid
-    _adapt_opts = {'min_corner_jacobian': ADAPT_MIN_CORNER_J} if element_type == 'biquadratic_rectangle_lobatto' else {}
-    d_unit, phase_2, adapt_info = grid_adaptation.adapt_grid((nnn, nnn), _circles, method='zecevic', verbose=False,
-                                                             **_adapt_opts)
-    if MPI.COMM_WORLD.rank == 0:
-        print(f"adapted grid {nnn} x {nnn} per cell: misassigned area {adapt_info['misassigned_area']:.1e}, circle "
-              f"fraction {adapt_info['solid_fraction']:.4f} (exact {adapt_info['exact_fraction']:.4f}), max node move "
-              f"{adapt_info['max_move']:.2f} h")
-    # circle elements: void or inclusion from the nearest circle centre (geometry_stefanus: voids at (0, 0),
-    # (1/4, 1/2), (3/4, 1/2), inclusion at (1/2, 0), fractional coordinates of the primitive cell)
-    _i, _j = np.meshgrid(np.arange(nnn), np.arange(nnn), indexing='ij')
-    _cen = np.zeros((2, nnn, nnn))
-    for _di, _dj in ((0, 0), (1, 0), (0, 1), (1, 1)):
-        _cen[0] += ((_i + _di) / nnn + d_unit[0][(_i + _di) % nnn, (_j + _dj) % nnn]) / 4
-        _cen[1] += ((_j + _dj) / nnn + d_unit[1][(_i + _di) % nnn, (_j + _dj) % nnn]) / 4
-    _best, _kind = np.full((nnn, nnn), np.inf), np.zeros((nnn, nnn), dtype=int)
-    for (_cx, _cy), _k in (((0.0, 0.0), 1), ((0.25, 0.5), 1), ((0.75, 0.5), 1), ((0.5, 0.0), 2)):
-        _dx = _cen[0] - _cx; _dx = (_dx - np.round(_dx)) * cell_size[0]
-        _dy = _cen[1] - _cy; _dy = (_dy - np.round(_dy)) * cell_size[1]
-        _dist = np.hypot(_dx, _dy)
-        _kind = np.where(_dist < _best, _k, _kind); _best = np.minimum(_best, _dist)
-    phase_host = np.tile(np.where(phase_2 > 0.5, _kind, 0), tuple(CELLS)).astype(float)
-    # grid displacement of the element corners (physical units, periodic), then of all element nodes (bilinear map;
-    # Q1, Q2 and Q2 Gauss-Lobatto have their nodes at the same places)
-    d_corner = np.tile(d_unit * np.asarray(cell_size)[:, None, None], (1,) + tuple(CELLS))
-    _xyz = to_host(discretization.get_nodal_points_coordinates().s)                 # [dim, node, x, y]
-    _st = np.round((_xyz[:, :, 0, 0] - _xyz[:, :1, 0, 0]) / np.asarray(discretization.pixel_size)[:, None], 6)
-    grid_disp = discretization.get_unknown_size_field(name='grid_displacement')
-    _d10, _d01 = np.roll(d_corner, -1, axis=1), np.roll(d_corner, -1, axis=2)
-    _d11 = np.roll(_d10, -1, axis=2)
-    for _nd in range(_st.shape[1]):
-        _s, _t = _st[0, _nd], _st[1, _nd]
-        grid_disp.s[:, _nd] = xp.asarray((1 - _s) * (1 - _t) * d_corner + _s * (1 - _t) * _d10
-                                         + (1 - _s) * _t * _d01 + _s * _t * _d11)
+        # Gauss-Lobatto integrates AT the element corners: there det F_g must be > 0 too (Martin's grid allows slightly
+        # non-convex elements, det F_g < 0 at a corner, valid only at the interior Gauss points) -> keep the corners valid
+        _adapt_opts = {'min_corner_jacobian': ADAPT_MIN_CORNER_J} if element_type == 'biquadratic_rectangle_lobatto' else {}
+        d_unit, phase_2, adapt_info = grid_adaptation.adapt_grid((nnn, nnn), _circles, method='zecevic', verbose=False,
+                                                                 **_adapt_opts)
+        if MPI.COMM_WORLD.rank == 0:
+            print(f"adapted grid {nnn} x {nnn} per cell: misassigned area {adapt_info['misassigned_area']:.1e}, circle "
+                  f"fraction {adapt_info['solid_fraction']:.4f} (exact {adapt_info['exact_fraction']:.4f}), max node move "
+                  f"{adapt_info['max_move']:.2f} h")
+        # circle elements: void or inclusion from the nearest circle centre (geometry_stefanus: voids at (0, 0),
+        # (1/4, 1/2), (3/4, 1/2), inclusion at (1/2, 0), fractional coordinates of the primitive cell)
+        _i, _j = np.meshgrid(np.arange(nnn), np.arange(nnn), indexing='ij')
+        _cen = np.zeros((2, nnn, nnn))
+        for _di, _dj in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            _cen[0] += ((_i + _di) / nnn + d_unit[0][(_i + _di) % nnn, (_j + _dj) % nnn]) / 4
+            _cen[1] += ((_j + _dj) / nnn + d_unit[1][(_i + _di) % nnn, (_j + _dj) % nnn]) / 4
+        _best, _kind = np.full((nnn, nnn), np.inf), np.zeros((nnn, nnn), dtype=int)
+        for (_cx, _cy), _k in (((0.0, 0.0), 1), ((0.25, 0.5), 1), ((0.75, 0.5), 1), ((0.5, 0.0), 2)):
+            _dx = _cen[0] - _cx; _dx = (_dx - np.round(_dx)) * cell_size[0]
+            _dy = _cen[1] - _cy; _dy = (_dy - np.round(_dy)) * cell_size[1]
+            _dist = np.hypot(_dx, _dy)
+            _kind = np.where(_dist < _best, _k, _kind); _best = np.minimum(_best, _dist)
+        phase_host = np.tile(np.where(phase_2 > 0.5, _kind, 0), tuple(CELLS)).astype(float)
+        # grid displacement of the element corners (physical units, periodic), then of all element nodes (bilinear map;
+        # Q1, Q2 and Q2 Gauss-Lobatto have their nodes at the same places)
+        d_corner = np.tile(d_unit * np.asarray(cell_size)[:, None, None], (1,) + tuple(CELLS))
+        _xyz = to_host(discretization.get_nodal_points_coordinates().s)                 # [dim, node, x, y]
+        _st = np.round((_xyz[:, :, 0, 0] - _xyz[:, :1, 0, 0]) / np.asarray(discretization.pixel_size)[:, None], 6)
+        grid_disp = discretization.get_unknown_size_field(name='grid_displacement')
+        _d10, _d01 = np.roll(d_corner, -1, axis=1), np.roll(d_corner, -1, axis=2)
+        _d11 = np.roll(_d10, -1, axis=2)
+        for _nd in range(_st.shape[1]):
+            _s, _t = _st[0, _nd], _st[1, _nd]
+            grid_disp.s[:, _nd] = xp.asarray((1 - _s) * (1 - _t) * d_corner + _s * (1 - _t) * _d10
+                                             + (1 - _s) * _t * _d01 + _s * _t * _d11)
     _Fg_field = discretization.get_displacement_gradient_sized_field(name='grid_F')
     discretization.fft.communicate_ghosts(grid_disp)
     discretization.apply_gradient_operator_mugrid(u_inxyz=grid_disp, grad_u_ijqxyz=_Fg_field)
@@ -482,6 +596,7 @@ phase_field.s[0, 0] = xp.asarray(phase_host)                             # then 
 matrix_mask = xp.asarray(phase_host == 0)
 void_mask   = xp.asarray(phase_host == 1)
 inc_mask    = xp.asarray(phase_host == 2)
+PHASE_NAMES = {0: 'substrate', 1: 'third medium', 2: 'indenter'} if HERTZ else {0: 'matrix', 1: 'void', 2: 'inclusion'}
 
 # ============================================================================
 # material fields
@@ -501,6 +616,10 @@ if discretization.communicator.rank == 0:
     print(f'mu  min/max : {float(mu_field.s.min()):.4f}  / {float(mu_field.s.max()):.4f}')
     print(f'material: {MATERIAL} | contrast mu_i/mu_m = {CONTRAST:g} | Lambda/mu = {LAM_OVER_MU:g} | '
           f'integration: {INTEGRATION} | element: {element_type}')
+if HERTZ:
+    hz_Es = hz.e_star(mu_matrix, lam_matrix, mu_inc, lam_inc)    # Hertz effective modulus of substrate and indenter
+    if MPI.COMM_WORLD.rank == 0:
+        print(f'Hertz: E* = {hz_Es:.4f} mu (substrate lambda/mu = {LAM_OVER_MU:.4g})', flush=True)
 
 # ============================================================================
 # fields
@@ -564,7 +683,7 @@ def sri_update(F_field, P_field, W_field):
     if J_min <= 0.0:
         J_pix = to_host(xp.minimum(J, J0).min(axis=0))  # smallest det F per pixel (this rank)
         where = np.unravel_index(int(np.argmin(J_pix)), J_pix.shape)
-        where_phase = {0: 'matrix', 1: 'void', 2: 'inclusion'}[int(phase_host[where])]
+        where_phase = PHASE_NAMES[int(phase_host[where])]
         raise RuntimeError(f'SRI: inverted element (min det F = {J_min:.3e}, in the {where_phase} at pixel '
                            f'{tuple(int(i) for i in where)}): use smaller load increments')
     lam, mu = lam_field.s[0, 0], mu_field.s[0, 0]     # (q, x, y), constant within a pixel
@@ -661,7 +780,10 @@ if SOLVER == 'direct':
     # no rigid translation: pin node 0 of a pixel deep inside a stiff inclusion. Pixel (0, 0) is a void centre: with a
     # very soft void (TMC) the stiff skeleton could slide almost freely against a node pinned there (Martin)
     from scipy.ndimage import distance_transform_edt
-    fix_px   = np.unravel_index(np.argmax(distance_transform_edt(np.asarray(phase_host) == 2)), phase_host.shape)
+    if HERTZ:   # Martin: a node in the middle of the substrate on the symmetry line x = L/2 (keeps the contact there)
+        fix_px = (nnn // 2, round(hz_H / h_hz) // 2)
+    else:
+        fix_px   = np.unravel_index(np.argmax(distance_transform_edt(np.asarray(phase_host) == 2)), phase_host.shape)
     fixed    = np.ravel_multi_index(([0, 1], [0, 0], [fix_px[0]] * 2, [fix_px[1]] * 2), rhs_field.s.shape)
     free     = np.setdiff1d(np.arange(assembly.nb_unknowns), fixed)                       # (small-strain probe)
 
@@ -721,16 +843,29 @@ if NU_MODE == 'auto':
     for name, (kk, ll) in {'X': (0, 1), 'Y': (1, 0)}.items():
         NU_LAT[name]    = C_dir[kk][ll, ll] / C_dir[ll][ll, ll]       # = C[k,k,l,l] / C[l,l,l,l] of the small-strain script
         E_EFF_MPA[name] = (C_dir[kk][kk, kk] - C_dir[kk][ll, ll] * C_dir[ll][kk, kk] / C_dir[ll][ll, ll]) * S_REF
+elif NU_MODE == 'skip':                        # --geometry hertz: no probe (the lateral stretch is an unknown)
+    NU_LAT, E_EFF_MPA = {'X': 0.0, 'Y': 0.0}, {'X': float('nan'), 'Y': float('nan')}
 else:
     if INTEGRATION != 'full' or (MATERIAL, nnn) not in NU_LAT_TABLE:
         raise ValueError(f'no table NU_LAT for {MATERIAL}, NX = {nnn}, {INTEGRATION}: use NU_MODE = "auto"')
     NU_LAT, E_EFF_MPA = NU_LAT_TABLE[(MATERIAL, nnn)], {'X': float('nan'), 'Y': float('nan')}
-if MPI.COMM_WORLD.rank == 0:
+if MPI.COMM_WORLD.rank == 0 and NU_MODE != 'skip':
     print(f'NU_LAT ({NU_MODE}) = X {NU_LAT["X"]:.4f}, Y {NU_LAT["Y"]:.4f} | small-strain E_eff = '
           f'X {E_EFF_MPA["X"]:.4f}, Y {E_EFF_MPA["Y"]:.4f} MPa (= expected initial slope)')
 # ============================================================================
 # macroscopic loading
 # # ============================================================================
+if HERTZ:
+    # Martin: big steps until just before the gap closes (eps = G0 / L), then steps d_contact until a_Hertz > HZ_A_MAX.
+    # Mean strain after contact needed for a_max: 0.008 for a = L/16, R = L (P ~ a^2 E* / R, eps ~ P / E*)
+    hz_EPS_C      = hz_G0 / hz_L
+    _eps_range    = 0.008 * (16 * HZ_A_MAX) ** 2 * (hz_L / hz_R)
+    EPS_MAX['Y']  = args.eps_max if args.eps_max else hz_EPS_C + 3 * _eps_range + 0.02   # end of the load path
+    hz_d_contact  = (0.1 * hz_EPS_C + _eps_range) / ninc        # -inc = steps in the contact range (Martin: 40)
+
+    def hz_nominal_step(e):
+        """nominal load step (in strain) at the mean strain e"""
+        return 0.3 * hz_EPS_C if e < 0.9 * hz_EPS_C - 1e-12 else hz_d_contact
 k, l = (0, 1) if LOAD_DIRECTION == 'X' else (1, 0)   # k = loaded axis, l = free lateral axis
 load_pattern       = np.zeros((dim, dim))       # total macro gradient F - I
 if LOAD_MODE == 'fig4':
@@ -743,9 +878,14 @@ else:                                           # 'manual': set any components h
     # load_pattern[1, 1] = 0.05                 # stretch in y
 macro_gradient_inc = E_LOAD * load_pattern / float(ninc)
 GTOL_ABS = GTOL * 1.0 * h_x * np.abs(macro_gradient_inc).max()   # Martin: gtol mu_m h d_eps (mu_m = 1)
+if HERTZ:
+    GTOL_ABS = GTOL * h_x * hz_d_contact     # Martin (Hertz): gtol 1e-3 h d_contact
 
 if MPI.COMM_WORLD.rank == 0:
-    if LOAD_MODE == 'fig4':
+    if HERTZ:
+        print(f"Hertz load path: the gap closes at eps = G0/L = {hz_EPS_C:.4f}; contact steps {hz_d_contact:.2e}; stop at "
+              f"a_Hertz > {HZ_A_MAX:g} L, at the latest at eps = {EPS_MAX['Y']:.4f}", flush=True)
+    elif LOAD_MODE == 'fig4':
         print(f'load: compression in {LOAD_DIRECTION} up to eps = {E_LOAD * EPS_MAX[LOAD_DIRECTION]} in {ninc} increments '
               f'({E_LOAD * EPS_MAX[LOAD_DIRECTION] / ninc:.2e} per increment), lateral nu = {NU_LAT[LOAD_DIRECTION]}')
     else:
@@ -1050,6 +1190,151 @@ def tr_hess(x):
         H = H + R_sparse  # third-medium regularization (u-u block) TMC
     return sparse_assembly.bordered(H, column_f) if LAT_UNKNOWN else H
 
+if HERTZ:
+    # Martin: -sigma_yy (Cauchy) at the top row of quadrature points of the top substrate elements (Gauss: 0.11 h below
+    # the surface, Lobatto: on it), at the current x of these points; compared with Hertz at the same load P = |<P_yy>| L
+    hz_j_top  = round(hz_H / h_hz) - 1                                         # top row of substrate elements
+    hz_q_top  = slice(6, 9)                                                    # top row of the 3 x 3 quadrature points
+    _xi       = (np.asarray(to_host(discretization.quad_points_coord_parametric))[0, hz_q_top] + 1) / 2   # 0..1
+    hz_N_edge = np.stack([2 * (_xi - 0.5) * (_xi - 1), 4 * _xi * (1 - _xi), 2 * _xi * (_xi - 0.5)])     # top edge
+    hz_Xref   = hz_Xn + (to_host(grid_disp.s) if GRID_MAP else 0.0)            # reference positions of the nodes
+    hz_hist, hz_status = [], 'reached the end of the load path before a_max'
+
+    def hz_surface_pressure(u_flat, Fm, F, P):
+        """current x and pressure -sigma_yy at the top quadrature points of the top substrate row, sorted by x"""
+        pos = np.einsum('ij,jnxy->inxy', Fm, hz_Xref) + u_flat.reshape(hz_Xref.shape)   # current node positions
+        xe = np.stack([pos[0, 0, :, hz_j_top + 1], pos[0, 1, :, hz_j_top + 1], np.roll(pos[0, 0, :, hz_j_top + 1], -1)])
+        xe[2, -1] += Fm[0, 0] * hz_L                                           # periodic neighbour
+        xs = np.einsum('ae,ai->ie', hz_N_edge, xe).ravel()                     # [element, xi] -> flat
+        Fq, Pq = F[:, :, hz_q_top, :, hz_j_top], P[:, :, hz_q_top, :, hz_j_top]   # [i, j, 3, x]
+        Jq = Fq[0, 0] * Fq[1, 1] - Fq[0, 1] * Fq[1, 0]
+        p = -(np.einsum('jqx,jqx->qx', Pq[1], Fq[1]) / Jq).T.ravel()           # -(P F^T)_yy / J
+        o = np.argsort(xs)
+        return xs[o], p[o], pos
+
+    def hz_compare(xs, p, xc, load):
+        """Martin's comparison with Hertz at the same load, plus the force check int p dx / P (1 = the pressure read
+        at the quadrature points carries exactly the applied load; > 1: stress oscillation, e.g. volumetric locking)"""
+        a_H, p0_H = hz.hertz(load, hz_R, hz_Es) if load > 0 else (0.0, 0.0)
+        near = np.abs(xs - xc) < 0.4 * hz_L                                    # around the indenter tip
+        pc = np.clip(p, 0, None) * near
+        r_ = dict(a_H=a_H, p0_H=p0_H, p_max=p.max(), a_mom=0.0, e_prof=np.nan, p_out=np.nan,
+                  f_ratio=np.trapezoid(pc, xs) / load if load > 0 else np.nan)
+        if pc.max() > 0:
+            r_['a_mom'] = hz.halfwidth_from_profile(xs, pc)
+        if a_H > 0:
+            pH = hz.pressure(xs - xc, a_H, p0_H)
+            r_['e_prof'] = np.sqrt(np.trapezoid((p - pH) ** 2 * near, xs) / np.trapezoid(pH ** 2, xs))
+            outside = near & (np.abs(xs - xc) > 1.25 * a_H)
+            r_['p_out'] = np.abs(p[outside]).max() / p0_H if outside.any() else 0.0
+        return r_
+
+    def hz_save():
+        """all steps (hertz_tmc.npz, hertz_comparison.csv) and the comparison at the last step (summary.json)"""
+        import json
+        keys = [k_ for k_ in hz_hist[0] if k_ not in ('xs', 'p', 'pos', 'Fm')]
+        data = {k_: np.array([hh[k_] for hh in hz_hist]) for k_ in keys}
+        np.savez(data_folder_path + 'hertz_tmc.npz', **data,
+                 xs=np.array([hh['xs'] for hh in hz_hist]), p=np.array([hh['p'] for hh in hz_hist]),
+                 pos=np.array([hh['pos'] for hh in hz_hist]), Fm=np.array([hh['Fm'] for hh in hz_hist]),
+                 phase=np.asarray(phase_host), Xref=hz_Xref[:, 0], R=hz_R, L=hz_L, h=h_hz, H=hz_H, G0=hz_G0, Es=hz_Es,
+                 n=nnn, grid='mapped' if GRID_MAP else 'pixel', element=element_type, integration=INTEGRATION)
+        cols = ['eps', 'load', 'a_H', 'a_mom', 'p0_H', 'p_max', 'e_prof', 'p_out', 'f_ratio', 'J_tm', 'its']
+        np.savetxt(data_folder_path + 'hertz_comparison.csv', np.column_stack([data[c_] for c_ in cols]), delimiter=',',
+                   fmt='%.8g', comments='', header='eps [-],P [mu L],a_Hertz [L],a_sim [L],p0_Hertz [mu],p_max [mu],'
+                   'profile error [-],pressure outside [p0],int p dx / P [-],min J third medium [-],TR its')
+        last = hz_hist[-1]
+        ok_ = last['a_H'] > 0
+        summary = dict(parameters={name_: globals()[name_] for _, name_, _, _ in SETTINGS} | dict(n=nnn, inc=ninc, R=hz_R),
+                       derived=dict(h=h_hz, gap_rows=hz_gap_rows, G0=hz_G0, H=hz_H, E_star=hz_Es, k_r=k_r,
+                                    eps_end=EPS_MAX['Y']),
+                       status=hz_status, steps=len(hz_hist), tr_iterations=int(data['its'].sum()),
+                       time_s=round(time.time() - start_time, 1),
+                       last_step=dict(eps=last['eps'], P=last['load'], a_Hertz=last['a_H'], a_Hertz_over_h=last['a_H'] / h_hz,
+                                      a_ratio=last['a_mom'] / last['a_H'] if ok_ else np.nan,
+                                      p0_ratio=last['p_max'] / last['p0_H'] if ok_ else np.nan,
+                                      profile_error=last['e_prof'], p_outside=last['p_out'], force_ratio=last['f_ratio'],
+                                      min_J_third_medium=last['J_tm']))
+        with open(data_folder_path + 'summary.json', 'w') as fh_:
+            json.dump(summary, fh_, indent=2, default=lambda o: float(o) if np.isscalar(o) else str(o))
+        return summary, data
+
+    def hz_figure(data):
+        """Martin's 4-panel figure: contact zone, pressure profiles, a and p0 against P, errors against a / h"""
+        from matplotlib import pyplot as plt
+        from matplotlib.colors import ListedColormap
+        CM = ListedColormap(['#b9c9dd', '#f4f4f4', '#b03a2e'])       # substrate, third medium, indenter
+        n_, L_, h_, last = nnn, hz_L, h_hz, hz_hist[-1]
+        phase_ = np.asarray(phase_host)
+        fig, axs = plt.subplots(2, 2, figsize=(15, 10.5))
+        pc_ = last['pos']                                            # 1. deformed contact zone at the last step
+        q = np.empty((2, n_ + 1, n_ + 1)); a1, a2 = last['Fm'] @ [L_, 0], last['Fm'] @ [0, L_]
+        q[:, :n_, :n_] = pc_; q[:, n_, :n_] = pc_[:, 0] + a1[:, None]; q[:, :n_, n_] = pc_[:, :, 0] + a2[:, None]
+        q[:, n_, n_] = pc_[:, 0, 0] + a1 + a2
+        ax = axs[0, 0]
+        half = min(0.45 * L_, max(3 * last['a_H'], 1.3 * last['a_mom']))
+        xc = last['Fm'][0, 0] * L_ / 2
+        yt = np.interp(xc, q[0][:, round(hz_H / h_)], q[1][:, round(hz_H / h_)])
+        ax.pcolormesh(q[0], q[1], phase_, cmap=CM, vmin=-0.5, vmax=2.5, edgecolors='0.35', lw=0.15)
+        ax.set(xlim=(xc - half, xc + half), ylim=(yt - 0.4 * half, yt + 0.4 * half), xticks=[], yticks=[], aspect='equal',
+               title=f'1. contact zone at the last step, P = {last["load"]:.4f} mu L\n'
+                     'blue: substrate, grey: third medium, red: indenter')
+        ins = ax.inset_axes([0.72, 0.6, 0.28, 0.4])
+        ins.pcolormesh(q[0], q[1], phase_, cmap=CM, vmin=-0.5, vmax=2.5, edgecolors=(0, 0, 0, 0.15), lw=0.05)
+        ins.add_patch(plt.Rectangle((xc - half, yt - 0.4 * half), 2 * half, 0.8 * half, fill=False, ec='k', lw=1))
+        ins.set(xticks=[], yticks=[], aspect='equal')
+        ax = axs[0, 1]                                               # 2. pressure profiles against Hertz
+        ks = [k_ for k_ in range(len(hz_hist)) if hz_hist[k_]['a_H'] > h_]
+        ks = sorted(set(ks[int(i_)] for i_ in np.linspace(0, len(ks) - 1, 4))) if ks else [len(hz_hist) - 1]
+        for j_, k_ in enumerate(ks):
+            col = plt.cm.viridis(j_ / max(1, len(ks) - 1))
+            hh = hz_hist[k_]
+            xx = np.linspace(-2 * half, 2 * half, 600)
+            ax.plot(hh['xs'] - hh['Fm'][0, 0] * L_ / 2, hh['p'], '.-', ms=3, lw=1, color=col,
+                    label=f'TMC, P = {hh["load"]:.4f} (a_Hertz = {hh["a_H"] / h_:.1f} h)')
+            ax.plot(xx, hz.pressure(xx, hh['a_H'], hh['p0_H']), '--', color=col, lw=1.5)
+        ax.set(xlim=(-half, half), xlabel='x / L (from the indenter tip)', ylabel='contact pressure / mu',
+               title='2. pressure on the substrate (dots: TMC, dashed: Hertz at the same P)')
+        ax.legend(fontsize=8)
+        ax = axs[1, 0]                                               # 3. a and p0 against the load
+        m = data['a_H'] > 0.5 * h_
+        if m.any():
+            Pg = np.logspace(np.log10(data['load'][m].min()), np.log10(data['load'].max()), 100)
+            aH_, p0H_ = hz.hertz(Pg, hz_R, hz_Es)
+            ax.loglog(Pg, aH_, 'k-', lw=2, label='Hertz a')
+            ax.loglog(Pg, p0H_, 'k--', lw=2, label='Hertz p0')
+            ax.loglog(data['load'][m], data['a_mom'][m], 'o', color='#0072B2', mfc='none', ms=4, label='TMC a (moments)')
+            ax.loglog(data['load'][m], data['p_max'][m], 's', color='#D55E00', mfc='none', ms=4, label='TMC peak pressure')
+            ax.axhline(h_, color='0.5', ls=':', lw=1, label='element size h')
+        ax.set(xlabel='load per unit length P / (mu L)', ylabel='a / L   and   p0 / mu', title='3. half-width and peak pressure')
+        ax.legend(fontsize=8)
+        ax = axs[1, 1]                                               # 4. errors against the contact size in elements
+        x_ = data['a_H'][m] / h_
+        ax.axhspan(-5, 5, color='#d9f0d3', alpha=0.6, label='within 5 %')
+        ax.plot(x_, 100 * (data['a_mom'][m] / data['a_H'][m] - 1), 'o-', ms=3, label='a / a_Hertz - 1')
+        ax.plot(x_, 100 * (data['p_max'][m] / data['p0_H'][m] - 1), 's-', ms=3, label='p0 / p0_Hertz - 1')
+        ax.plot(x_, 100 * data['e_prof'][m], '^-', ms=3, label='profile error ||p - p_Hertz|| / ||p_Hertz||')
+        ax.plot(x_, 100 * data['p_out'][m], 'v-', ms=3, label='pressure outside 1.25 a_Hertz / p0_Hertz')
+        ax.plot(x_, 100 * (data['f_ratio'][m] - 1), 'd-', ms=3, label='int p dx / P - 1 (force check)')
+        ax.axhline(0, color='k', lw=1)
+        vals = 100 * np.concatenate([data['a_mom'][m] / data['a_H'][m] - 1, data['p_max'][m] / data['p0_H'][m] - 1,
+                                     data['e_prof'][m], data['p_out'][m], data['f_ratio'][m] - 1]) if m.any() else [0.0]
+        ax.set(xlabel='a_Hertz / h (elements in the contact half-width)', ylabel='%',
+               ylim=(max(-100, min(-20, 1.1 * np.nanmin(vals))), min(500, max(40, 1.1 * np.nanmax(vals)))),
+               title='4. TMC against Hertz')
+        ax.legend(fontsize=8)
+        for a_ in axs.ravel()[1:]:
+            a_.grid(alpha=0.3, which='both')
+        fig.suptitle(f'Hertz contact with the third medium: {HZ_SHAPE} R = {hz_R:g} L, n = {n_}, '
+                     f'{"mapped" if GRID_MAP else "pixel"} grid, {element_type}, {INTEGRATION}, nu = {HZ_NU:g}, indenter mu '
+                     f'= {HZ_INDENTER_MU:g}, third medium mu = {TM_MU:g}, alpha = {REG_ALPHA:g} ({REG_MODULUS}), gap '
+                     f'{hz_gap_rows} rows', fontsize=11)
+        fig.tight_layout()
+        fig.savefig(figure_folder_path + 'hertz_tmc.png', dpi=110)
+        print(f'figure {figure_folder_path}hertz_tmc.png')
+        plt.show()
+
+
 def save_csv():
     """the stress-strain history so far -> CSV files (rank 0); called after every converged load step, so a run that is
     stopped (time limit, crash) keeps all converged steps"""
@@ -1072,14 +1357,32 @@ def save_csv():
 
 max_step, t_load, inc = 1.0 / ninc, 0.0, 0
 min_step = max_step / MIN_STEP_DIV
+if HERTZ:                                     # Martin: the step size comes from hz_nominal_step (in strain)
+    max_step, min_step = 1.0, hz_d_contact / EPS_MAX['Y'] / MIN_STEP_DIV
 d_t      = max_step
 loc_x, loc_y = discretization.fft.subdomain_locations                     # MPI: offset of this rank's part of the grid
 n_x, n_y     = u_work.s.shape[-2:]
 u_noise  = np.random.default_rng(1).standard_normal(u_work.s.shape[:2] + tuple(discretization.nb_of_pixels_global))
 x_cur    = to_host(tr_join(xp.asarray(IMPERFECTION * h_x * u_noise[:, :, loc_x:loc_x + n_x, loc_y:loc_y + n_y].ravel()),
                            0.0))                                            # host vector (NuMPI)
+imperfection_used = IMPERFECTION              # an imperfection that inverts an element at F = I (adapted grid +
+for _ in range(6):                            # Gauss-Lobatto, large n) is scaled down by 10 until the start is admissible
+    try:
+        tr_evaluate(xp.asarray(x_cur))
+        break
+    except RuntimeError as err:
+        x_cur = x_cur * 0.1
+        imperfection_used *= 0.1
+        if rank0:
+            print(f'imperfection {imperfection_used * 10:g} pixel sizes inverts an element at F = I '
+                  f'({str(err).split(": use smaller")[0]}) -> scaled down to {imperfection_used:g}', flush=True)
 while t_load < 1.0 - 1e-12:
     d_t = min(d_t, 1.0 - t_load)
+    if HERTZ:                                 # Martin's load path: nominal step at this strain, and stop just before
+        eps_now_ = t_load * EPS_MAX['Y']      # the gap closes (0.9 G0 / L) once
+        d_t = min(d_t, hz_nominal_step(eps_now_) / EPS_MAX['Y'])
+        if eps_now_ < 0.9 * hz_EPS_C - 1e-12:
+            d_t = min(d_t, (0.9 * hz_EPS_C - eps_now_) / EPS_MAX['Y'])
     tr_F_macro[...] = np.eye(dim) + (t_load + d_t) * E_LOAD * load_pattern
     tr_state['hess_at'], tr_state['cg'] = None, 0
     tr_state['pred_its'], pred_used = 0, False
@@ -1168,8 +1471,21 @@ while t_load < 1.0 - 1e-12:
     hist['lateral_stretch'].append(1.0 + total_macro_gradient[l, l])
     hist['H'].append(total_macro_gradient.copy())
     hist['P'].append(P_avg.copy())
+    if HERTZ:                                 # pressure on the substrate surface against Hertz at the same load
+        F_h, P_h = to_host(total_strain_field.s), to_host(stress_field.s)
+        hz_load  = -P_avg[1, 1] * hz_L                                       # load per unit length P = |<P_yy>| L
+        hz_xs, hz_p, hz_pos = hz_surface_pressure(to_host(u_part), tr_state['F_macro'], F_h, P_h)
+        hz_c     = hz_compare(hz_xs, hz_p, tr_state['F_macro'][0, 0] * hz_L / 2, hz_load)
+        hz_J_tm  = float((F_h[0, 0] * F_h[1, 1] - F_h[0, 1] * F_h[1, 0])[:, np.asarray(phase_host) == 1].min())
+        hz_hist.append(dict(eps=hist['eps_nominal'][-1], load=hz_load, P_xx=P_avg[0, 0], J_tm=hz_J_tm, its=res.nit, **hz_c,
+                            xs=hz_xs, p=hz_p, pos=hz_pos[:, 0].copy(), Fm=tr_state['F_macro'].copy()))
     if rank0:
-        if LOAD_MODE == 'fig4':
+        if HERTZ:
+            print(f'inc {inc:3d} eps {hist["eps_nominal"][-1]:.5f} | P = {hz_load:.3e} | a: Hertz {hz_c["a_H"]:.4f}, sim '
+                  f'{hz_c["a_mom"]:.4f} | p0: Hertz {hz_c["p0_H"]:.4f}, sim {hz_c["p_max"]:.4f} | profile error '
+                  f'{hz_c["e_prof"]:.3f} | int p dx / P {hz_c["f_ratio"]:.3f} | min J third medium {hz_J_tm:.1e} | '
+                  f'TR its {res.nit}, {solver_info} | {time.time() - start_time:.0f} s', flush=True)
+        elif LOAD_MODE == 'fig4':
             print(f'inc {inc:3d}  eps = {hist["eps_nominal"][-1]:.5f} (step {d_t * E_LOAD * EPS_MAX[LOAD_DIRECTION]:.4f}) | '
                   f'nominal stress = {-P_avg[k, k] * S_REF:.6f} MPa | lateral stress = {P_avg[l, l] * S_REF:+.2e} MPa '
                   f'({abs(P_avg[l, l] / P_avg[k, k]):.2%} of axial) | TR its {res.nit}, {solver_info}',
@@ -1179,6 +1495,8 @@ while t_load < 1.0 - 1e-12:
                   f'P [MPa] = {np.array2string(P_avg.ravel() * S_REF, precision=6)} | TR its {res.nit}, '
                   f'{solver_info}', flush=True)
         save_csv()                            # CSV after every converged step (survives a time limit)
+        if HERTZ:
+            hz_save()
 
     if plot_load_cases and discretization.communicator.size == 1 and DEVICE == 'cpu':
         from matplotlib import pyplot as plt
@@ -1199,6 +1517,11 @@ while t_load < 1.0 - 1e-12:
 
     inc += 1
     d_t = min(2.0 * d_t, max_step)
+    if HERTZ and hz_hist[-1]['a_H'] > HZ_A_MAX * hz_L:
+        hz_status = 'reached a_max'
+        break
+if HERTZ and hz_status != 'reached a_max' and t_load < 1.0 - 1e-12:
+    hz_status = 'stopped: load step too small'
 # ============================================================================
 # timing and summary
 # ============================================================================
@@ -1230,7 +1553,19 @@ if discretization.communicator.rank == 0:
     save_csv()                                # (also written after every step; here once more for runs without steps)
     print(f'saved {data_folder_path}stress_strain_{LOAD_MODE}.csv   (H = F - I macro, P = 1st Piola-Kirchhoff average)')
 
-if discretization.communicator.rank == 0 and LOAD_MODE == 'fig4':
+if HERTZ and discretization.communicator.rank == 0:
+    if not hz_hist:
+        print(f'{hz_status}: no converged load step')
+    else:
+        hz_summary, hz_data = hz_save()
+        ls_ = hz_summary['last_step']
+        print(f'{hz_status} | last step: a/a_Hertz {ls_["a_ratio"]:.3f}, p0/p0_Hertz {ls_["p0_ratio"]:.3f}, profile error '
+              f'{ls_["profile_error"]:.3f}, pressure outside {ls_["p_outside"]:.3f} p0, int p dx / P '
+              f'{ls_["force_ratio"]:.3f} (a_Hertz = {ls_["a_Hertz_over_h"]:.1f} h) | saved {data_folder_path}')
+        if plot_fig4:
+            hz_figure(hz_data)
+
+if discretization.communicator.rank == 0 and LOAD_MODE == 'fig4' and not HERTZ:
     # ------------------------------------------------------------------------
     # Fig. 4 data: nominal strain / nominal stress (compression > 0) -> CSV
     # ------------------------------------------------------------------------
@@ -1241,9 +1576,12 @@ if discretization.communicator.rank == 0 and LOAD_MODE == 'fig4':
     nu_nom     = np.zeros_like(eps_nom)
     nu_nom[1:] = (stretch[1:] - 1.0) / eps_nom[1:]               # nominal Poisson ratio ('exact': computed; 'simple': = NU_LAT)
     print(f'saved {data_folder_path}Fig4_finite_strain_{LOAD_DIRECTION}.csv')   # (written by save_csv)
-    print(f'initial slope = {stress_MPa[1] / eps_nom[1]:.4f} MPa | secant slope at eps = {eps_nom[-1]:.4f}: '
-          f'{stress_MPa[-1] / eps_nom[-1]:.4f} MPa | max |lateral / axial stress| = '
-          f'{np.max(np.abs(lat_MPa[1:] / stress_MPa[1:])):.2%}')
+    if len(eps_nom) > 1:
+        print(f'initial slope = {stress_MPa[1] / eps_nom[1]:.4f} MPa | secant slope at eps = {eps_nom[-1]:.4f}: '
+              f'{stress_MPa[-1] / eps_nom[-1]:.4f} MPa | max |lateral / axial stress| = '
+              f'{np.max(np.abs(lat_MPa[1:] / stress_MPa[1:])):.2%}')
+    else:
+        print('no converged load step')
 
     if plot_fig4:
         from matplotlib import pyplot as plt
