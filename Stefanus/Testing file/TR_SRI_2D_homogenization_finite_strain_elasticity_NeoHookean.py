@@ -18,8 +18,8 @@ from muFFTTO import visualization_utils
 from muFFTTO import direct_solvers, solvers_nonlinear, sparse_assembly
 
 # Numerical settings ============================
-NX = 40                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
-N_inc = 60                  # number of load steps (nominal; a failed trust-region solve halves the step)
+NX = 32                    # Arbitrary number of pixels (default of -n; NY follows from the cell)
+N_inc = 20                  # number of load steps (nominal; a failed trust-region solve halves the step)
 NEWTON_TOL = 5e-7           # only for the small-strain probe of NU_LAT / E_eff below (|r| / |r0| of its Newton solve)
 E_LOAD = 1                  # scales the total macro load below (finite strain: response is NOT linear in E_LOAD)
 SAVE_PER_IT = False         # save the .npy fields of every load step (False on the laptop: OpenMPI crashes on the long OneDrive path)
@@ -76,7 +76,7 @@ TR_INNER_TAU  = 0.25        # 'cg' only. Martin --inner_tau: adaptive delay of t
 DIRECT_SOLVER = 'auto'      # 'direct' only: 'auto' (MUMPS if installed, else SciPy), 'scipy', 'mumps', 'cudss' (GPU
                             #   factorisation; the fields stay on the CPU)
 # PREDICTOR = 'extrapolate' (command line: --predictor extrapolate): the last load step is continued linearly, u + (u - u_prev) d_t /
-#   d_prev, if this inverts no element ('affine' otherwise). The first step is 1 / 64 of the nominal one ('solid' start point).
+#   d_prev, if this inverts no element ('solid' otherwise). The first step is 1 / 64 of the nominal one ('solid' start point).
 #   Same equations and tolerance as the others, but far fewer iterations (composite, adapted grid: ~5 instead of ~200 per step)
 PREDICTOR     = 'default'   # start point of a load step. 'affine' = last u + the new macro F (the same increment
                             #   everywhere, as before); 'solid' = the increment goes into the solid phases and the voids
@@ -98,7 +98,7 @@ ADAPT_MIN_CORNER_J = 0.02   # 'adapted' + Gauss-Lobatto only: smallest det F_g /
                             #   --adapt_min_corner_j
 CELLS         = (1, 1)      # (1, 1) = primitive cell; (1, 2) = 1 x 2 supercell
 IMPERFECTION  = 1e-3        # Martin --imperfection, in pixel sizes (e.g. 1e-3); 0 = perfect cell
-GEOMETRY      = 'cshape'     # 'composite' = Li & Rudykh (2019) Composite A (Fig. 4, as before)
+GEOMETRY      = 'hertz'     # 'composite' = Li & Rudykh (2019) Composite A (Fig. 4, as before)
                             # 'cshape'    = C-shape contact benchmark (Frederiksen et al. 2025, Table 4): settings CS_... below
                             # 'hertz'     = Hertz contact test of the TMC (Martin, hertz_contact_2D_TMC_ml.py): periodic
                             #   L x L cell, substrate | third medium | indenter, mean compression in y (lateral side free),
@@ -449,6 +449,8 @@ else:
               f'pixel = {h_x * L_REF:.4f} x {h_y * L_REF:.4f} mm | '
               f'{ligament / max(h_x, h_y):.1f} px across ligament | grid = {number_of_pixels} | '
               f'cells = {CELLS[0]} x {CELLS[1]} | imperfection = {IMPERFECTION:g} pixel sizes | grid = {GRID}')
+
+
 
 
 _info = {
@@ -1846,9 +1848,9 @@ while t_load < 1.0 - 1e-12:
     if PREDICTOR in ('solid', 'extrapolate'):
         x_start, pred_used = solid_start(), True
     if (CSHAPE or PREDICTOR == 'extrapolate') and x_prev is not None:   # linear extrapolation of the last load step, if it inverts nothing
-        x_start = x_cur + (x_cur - x_prev) * d_t / d_prev
-        if tr_fun(x_start)[0] > 0.5 * INADMISSIBLE_ENERGY:
-            x_start = x_cur
+        x_ext = x_cur + (x_cur - x_prev) * d_t / d_prev
+        if tr_fun(x_ext)[0] < 0.5 * INADMISSIBLE_ENERGY:
+            x_start = x_ext                   # else: keep the 'solid' start point (C-shape: the last converged state)
     try:                                      # start point inverted?
         tr_evaluate(xp.asarray(x_start))      # (then the solvers would see gradient 0 and report 'converged')
     except RuntimeError as err:
